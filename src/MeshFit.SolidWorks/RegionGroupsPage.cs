@@ -133,14 +133,14 @@ namespace MeshFit.SolidWorks
                 : "Click a region (Pick Region) or a line in the list to make it active; fix it with a selection mode. ✔ keeps the regions, ✖ undoes this session's changes.");
             SetItems(_list, regions.Select(r => RegionLine(r, tol)).ToArray(), ref _shownList);
             int idx = regions.IndexOf(S.ActiveRegion);
-            if (_list != null && idx >= 0 && _list.CurrentSelection != idx) _list.CurrentSelection = (short)idx;
+            if (idx >= 0) SetListSelection(_list, (short)idx);
             if (_summary != null)
             {
                 int painted = regions.Count(r => r.TriangleCount > 0), fitted = regions.Count(r => r.Fit != null);
                 int bad = regions.Count(r => r.Fit?.Surface != null && r.Fit.Stats.P95 > tol);
                 SetCaption(_summary, $"{painted} regions · {fitted} classified · {regions.Count(r => r.FeatureName != null)} built" + (bad > 0 ? $" · {bad} ⚠" : ""));
             }
-            if (_name != null && S.ActiveRegion != null && _name.Text != S.ActiveRegion.Name) _name.Text = S.ActiveRegion.Name;
+            if (S.ActiveRegion != null) SetText(_name, S.ActiveRegion.Name);
             _mergeCandidates = regions.Where(r => r != S.ActiveRegion && r.TriangleCount > 0).ToList();
             if (_mergeWith != null)
             {

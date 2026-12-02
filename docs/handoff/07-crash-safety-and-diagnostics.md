@@ -60,6 +60,11 @@ rules here as mandatory.
 6. **PropertyManager.**
    - Ignore notifications while `Building` / `Updating`.
    - Write controls only when the value changes (`SetChecked`, `SetValue`, …).
+   - **Never read a control's value from SOLIDWORKS** (`Caption`, `Checked`, `Value`, `Text`,
+     `CurrentSelection`): the `Caption` getter crashed SOLIDWORKS 2026 (incident 4). Use the
+     `PageBase` setters, which remember what was written.
+   - No selection boxes on wizard pages for now: in SOLIDWORKS 2026 one left the page's buttons
+     undrawn. Take planes/faces from the selection made before the page opens.
    - Wrap cosmetic calls (`Height`, bitmaps) in try.
    - Capture the inputs in `Accept()`; do the SOLIDWORKS work after the page closes (`Post`).
 7. **OpenGL.**
@@ -150,6 +155,36 @@ rules here as mandatory.
 
 ### 3. `PositionDialog.FillMateLists` NullReferenceException (fixed in `584c5d1`)
 - The status label was written before it was created when no regions were fitted.
+
+### 4. Wizard pages crash SOLIDWORKS 2026 on a page refresh (fixed on `fix/extrusion-wizard-crash`)
+- **Symptom:** with a wizard page open (Extrusion Wizard, Surface Primitives), SOLIDWORKS died after
+  a Preview, a click in the view, a selection in the tree, or a delete. Five times on 2026-12-02,
+  SOLIDWORKS 2026 SP3. Nothing in `MeshFit.log`, no `UNHANDLED`.
+- **Crash report:** the same stack every time: `USER32 → clr → System(.Windows.Forms) → mfc →
+  sldworks → System → mscorlib → RaiseException`. The `sldworks:7FFDD1…` frames were really
+  MeshFit's JIT-compiled code (the report names unknown addresses after a nearby module).
+- **How it was found:** ProcDump (`procdump64 -ma -e 1 -f TargetInvocationException -w SLDWORKS.exe`)
+  and `dotnet-dump analyze <dmp> -c "pe -nested" -c clrstack`. The dump showed an
+  `AccessViolationException` thrown by `IPropertyManagerPageLabel.get_Caption()` in
+  `PageBase.SetCaption` ← `WizardPage.RefreshControls` ← `QueuePageRefresh`, run from a
+  `BeginInvoke` inside `TaskPaneControl.WndProc`. SOLIDWORKS 2026 draws PropertyManager pages with
+  WPF (`propertiesManagerWPF.dll`).
+- **Why the guards missed it:** an access violation is a *corrupted-state exception*. .NET
+  Framework skips `catch (Exception)` for it unless the method has
+  `[HandleProcessCorruptedStateExceptions, SecurityCritical]`, and `FirstChanceException` logged
+  nothing either.
+- **Fix:**
+  - `PageBase` never reads control values back from SOLIDWORKS. `SetCaption`, `SetChecked`,
+    `SetValue`, `SetText`, `SetListSelection` remember what they last wrote; user edits clear that
+    memory so the next refresh rewrites from the session.
+  - `Guarded.Run` and `PageBase.Refresh` catch corrupted-state exceptions. The window procedures
+    and the pushpin read go through `Guarded.Run` (an *override* must not get `[SecurityCritical]`:
+    that can stop the class from loading).
+  - A failed refresh switches the page's controls off until it is reopened, with a message.
+  - Also from this incident: user deletes are blocked while a wizard is open
+    (`DeleteSelectionPreNotify`); the view subclass guards `base.WndProc`; the Extrusion Wizard has
+    no selection box (one blanked the page's buttons in SOLIDWORKS 2026); its plane comes from the
+    selection made before opening.
 
 ## Checklist for any new add-in code
 

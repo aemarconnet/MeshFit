@@ -54,6 +54,8 @@ namespace MeshFit.SolidWorks
             try
             {
                 _message = null;
+                _written.Clear();
+                _controlsFailed = false;
                 Guarded.Step(_title + ": building controls");
                 Build();
                 _open = true;
@@ -72,14 +74,24 @@ namespace MeshFit.SolidWorks
         }
 
         /// <summary>Copies the session state into the controls (safe to call any time).</summary>
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
         internal void Refresh()
         {
-            if (!_open || Page == null) return;
+            if (!_open || Page == null || _controlsFailed) return;
             Updating = true;
             try { RefreshControls(); }
+            catch (AccessViolationException ex)
+            {
+                // SOLIDWORKS faulted inside a control call: stop touching this page's controls until it reopens.
+                _controlsFailed = true;
+                Guarded.Report($"{_title} refresh (page controls switched off)", ex);
+                try { S.Say($"{_title}: SOLIDWORKS failed updating the page; close and reopen it. Details in the MeshFit log."); } catch { }
+            }
             catch (Exception ex) { Guarded.Write($"{_title} refresh: {ex.Message}"); }
             finally { Updating = false; }
         }
+
+        private bool _controlsFailed;
 
         protected abstract void Build();
         protected abstract void RefreshControls();
@@ -154,21 +166,42 @@ namespace MeshFit.SolidWorks
         }
 
         /// <summary>Replaces a list's items only when they changed (avoids flicker while painting).</summary>
-        protected static void SetItems(PropertyManagerPageListbox list, string[] items, ref string[] shown)
+        protected void SetItems(PropertyManagerPageListbox list, string[] items, ref string[] shown)
         {
             if (list == null) return;
             if (shown != null && shown.Length == items.Length && System.Linq.Enumerable.SequenceEqual(shown, items)) return;
             list.Clear();
             if (items.Length > 0) list.AddItems(items);
             shown = items;
+            Forget(list);   // the list's selection was reset with its items
         }
 
         // Controls are written only when their value changes: fewer SOLIDWORKS calls, and no echo notifications.
-        protected static void SetChecked(PropertyManagerPageCheckbox c, bool v) { if (c != null && c.Checked != v) c.Checked = v; }
-        protected static void SetChecked(PropertyManagerPageOption c, bool v) { if (c != null && c.Checked != v) c.Checked = v; }
-        protected static void SetValue(PropertyManagerPageNumberbox n, double v) { if (n != null && Math.Abs(n.Value - v) > 1e-12 * Math.Max(1, Math.Abs(v))) n.Value = v; }
-        protected static void SetCaption(PropertyManagerPageLabel l, string t) { if (l != null && l.Caption != t) l.Caption = t; }
-        protected static void SetText(PropertyManagerPageTextbox b, string t) { if (b != null && b.Text != t) b.Text = t; }
+        // NEVER read a control's value back from SOLIDWORKS (Caption, Checked, Value, Text, CurrentSelection):
+        // in SOLIDWORKS 2026 (WPF PropertyManager) IPropertyManagerPageLabel.Caption's getter raised an access
+        // violation during a page refresh and killed SOLIDWORKS (dump of 2026-12-02). What was last written is
+        // remembered here instead; the user's own edits arrive through the change handlers and are written back
+        // from the session on the next refresh.
+        private readonly System.Collections.Generic.Dictionary<object, object> _written =
+            new System.Collections.Generic.Dictionary<object, object>();
+
+        private bool Changed(object control, object value)
+        {
+            if (control == null) return false;
+            if (_written.TryGetValue(control, out var last) && Equals(last, value)) return false;
+            _written[control] = value;
+            return true;
+        }
+
+        /// <summary>A control the user edited directly: its last written value no longer matches what it shows.</summary>
+        protected void Forget(object control) { if (control != null) _written.Remove(control); }
+
+        protected void SetChecked(PropertyManagerPageCheckbox c, bool v) { if (Changed(c, v)) c.Checked = v; }
+        protected void SetChecked(PropertyManagerPageOption c, bool v) { if (Changed(c, v)) c.Checked = v; }
+        protected void SetValue(PropertyManagerPageNumberbox n, double v) { if (Changed(n, Math.Round(v, 12))) n.Value = v; }
+        protected void SetCaption(PropertyManagerPageLabel l, string t) { if (Changed(l, t ?? "")) l.Caption = t ?? ""; }
+        protected void SetText(PropertyManagerPageTextbox b, string t) { if (Changed(b, t ?? "")) b.Text = t ?? ""; }
+        protected void SetListSelection(PropertyManagerPageListbox l, short i) { if (Changed(l, i)) l.CurrentSelection = i; }
 
         private string _message;
 
@@ -196,7 +229,8 @@ namespace MeshFit.SolidWorks
             if (reason != (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay &&
                 reason != (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Apply) return;
             bool pinned = false;
-            try { pinned = Page != null && Page.Pinned; } catch { /* older versions */ }
+            // A SOLIDWORKS getter: read through Guarded.Run, which also contains an access violation.
+            Guarded.Run($"{_title} pushpin", () => pinned = Page != null && Page.Pinned);
             Action work = null;
             Run("accept", () => work = Accept());
             if (work == null) return;
@@ -230,14 +264,14 @@ namespace MeshFit.SolidWorks
         public bool OnTabClicked(int id) => true;
         public void OnGroupExpand(int id, bool expanded) { }
         public void OnGroupCheck(int id, bool check) { }
-        public void OnCheckboxCheck(int id, bool check) { if (!Quiet) Run("checkbox", () => CheckChanged(id, check)); }
-        public void OnOptionCheck(int id) { if (!Quiet) Run("option", () => OptionChecked(id)); }
+        public void OnCheckboxCheck(int id, bool check) { if (!Quiet) { _written.Clear(); Run("checkbox", () => CheckChanged(id, check)); } }
+        public void OnOptionCheck(int id) { if (!Quiet) { _written.Clear(); Run("option", () => OptionChecked(id)); } }
         public void OnButtonPress(int id) { if (!Building) Run("button", () => ButtonPressed(id)); }
-        public void OnTextboxChanged(int id, string text) { if (!Quiet) Run("text", () => TextChanged(id, text)); }
-        public void OnNumberboxChanged(int id, double value) { if (!Quiet) Run("number", () => NumberChanged(id, value)); }
+        public void OnTextboxChanged(int id, string text) { if (!Quiet) { _written.Clear(); Run("text", () => TextChanged(id, text)); } }
+        public void OnNumberboxChanged(int id, double value) { if (!Quiet) { _written.Clear(); Run("number", () => NumberChanged(id, value)); } }
         public void OnComboboxEditChanged(int id, string text) { }
-        public void OnComboboxSelectionChanged(int id, int item) { if (!Quiet) Run("combo", () => ComboChanged(id, item)); }
-        public void OnListboxSelectionChanged(int id, int item) { if (!Quiet) Run("list", () => ListChanged(id, item)); }
+        public void OnComboboxSelectionChanged(int id, int item) { if (!Quiet) { _written.Clear(); Run("combo", () => ComboChanged(id, item)); } }
+        public void OnListboxSelectionChanged(int id, int item) { if (!Quiet) { _written.Clear(); Run("list", () => ListChanged(id, item)); } }
         public void OnSelectionboxFocusChanged(int id) { }
         public void OnSelectionboxListChanged(int id, int count) { if (!Building) Run("selection", () => SelectionChanged(id, count)); }
         public void OnSelectionboxCalloutCreated(int id) { }

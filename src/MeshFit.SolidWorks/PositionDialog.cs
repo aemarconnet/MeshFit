@@ -51,8 +51,10 @@ namespace MeshFit.SolidWorks
 
         protected override void WndProc(ref Message m)
         {
-            try { base.WndProc(ref m); }
-            catch (Exception ex) { Guarded.Report("position dialog", ex); }
+            // Through Guarded.Run, which also catches access violations (corrupted-state exceptions).
+            var msg = m;
+            Guarded.Run("position dialog", () => base.WndProc(ref msg));
+            m = msg;
         }
 
         private void OnSessionChanged()

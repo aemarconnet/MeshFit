@@ -375,8 +375,8 @@ namespace MeshFit.SolidWorks
                 // This NativeWindow is the outermost managed frame around the SOLIDWORKS view's own window
                 // procedure. While SOLIDWORKS handles a click (selection, PropertyManager routing, nested message
                 // loops) it can run .NET code that throws; without this catch the exception unwinds out of our
-                // subclass and terminates SOLIDWORKS (crash reports: USER32 â clr â System.Windows.Forms â mfc â
-                // sldworks â â¦ â RaiseException, with nothing in MeshFit.log). Contain it and log the details.
+                // subclass and terminates SOLIDWORKS (crash reports: USER32 → clr → System.Windows.Forms → mfc →
+                // sldworks → … → RaiseException, with nothing in MeshFit.log). Contain it and log the details.
                 try { base.WndProc(ref m); }
                 catch (Exception ex)
                 {

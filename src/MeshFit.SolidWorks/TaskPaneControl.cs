@@ -712,8 +712,10 @@ namespace MeshFit.SolidWorks
         /// </summary>
         protected override void WndProc(ref Message m)
         {
-            try { base.WndProc(ref m); }
-            catch (Exception ex) { Guarded.Report("task pane message", ex); }
+            // Through Guarded.Run, which also catches access violations (corrupted-state exceptions).
+            var msg = m;
+            Guarded.Run("task pane message", () => base.WndProc(ref msg));
+            m = msg;
         }
 
         /// <summary>Token of the running background job (cancelled by Esc / the Cancel button).</summary>

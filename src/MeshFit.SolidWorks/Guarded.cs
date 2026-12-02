@@ -18,6 +18,12 @@ namespace MeshFit.SolidWorks
         /// <summary>Receives a one-line description of each caught error (the task pane shows it).</summary>
         public static event Action<string> Reported;
 
+        /// <remarks>
+        /// Also catches corrupted-state exceptions (an access violation inside a SOLIDWORKS API call): .NET skips
+        /// <c>catch (Exception)</c> for those unless the method is marked as below, and one escaping a window
+        /// procedure killed SOLIDWORKS (IPropertyManagerPageLabel.Caption getter, 2026-12-02).
+        /// </remarks>
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
         public static void Run(string where, Action a)
         {
             try { a(); }

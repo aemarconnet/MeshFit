@@ -44,6 +44,30 @@ namespace MeshFit.SolidWorks
             return false;
         }
 
+        /// <summary>
+        /// The last plane or planar face in the current SOLIDWORKS selection (any mark), or null. The selection is
+        /// cleared afterwards so nothing stays selected while a wizard page is open.
+        /// </summary>
+        internal SketchPlaneChoice TakeSelectedPlane()
+        {
+            if (!(_app.ActiveDoc is IModelDoc2 doc)) return null;
+            var sm = (ISelectionMgr)doc.SelectionManager;
+            SketchPlaneChoice found = null;
+            int n = sm.GetSelectedObjectCount2(-1);
+            for (int i = n; i >= 1 && found == null; i--)
+            {
+                var sel = sm.GetSelectedObject6(i, -1);
+                if (sel != null && TryGetPlane(sel, out var frame, out var feature, out var name))
+                    found = new SketchPlaneChoice { Entity = (object)feature ?? sel, Frame = frame, Name = name };
+            }
+            if (n > 0)
+            {
+                Guarded.Write(found != null ? $"Extrusion sketch plane: '{found.Name}'" : $"Extrusion sketch plane: none of the {n} selected item(s) is a plane or planar face");
+                doc.ClearSelection2(true);
+            }
+            return found;
+        }
+
         /// <summary>The first object selected with the given selection mark (the page's selection box).</summary>
         internal object SelectedObject(int mark)
         {

@@ -24,8 +24,8 @@ namespace MeshFit.SolidWorks
             GSel = 1, List, Summary, AddActive, RemovePicked, ClearAll,
             GShape = 20, Auto, Plane, Cylinder, Cone, Sphere, Torus,
             GOpt = 40, TolLbl, Tol, Clean, ExtLbl, Extend, SnapLbl, Snap, CpuLbl, Cpu, CpvLbl, Cpv, SmoothLbl, Smooth,
-            GPlane = 60, PlaneInfo, PlaneAuto,
-            GRes = 70, Preview, Result,
+            GPlane = 60, PlaneInfo, PlaneAuto, PlaneAutoCheck,
+            GRes = 70, Preview, Result, Live,
         }
 
         private static readonly (Id id, FitRequest req, string text)[] Shapes =
@@ -44,9 +44,16 @@ namespace MeshFit.SolidWorks
         private string[] _shownList;
         private int _picked = -1;
         private FitRequest _shape = FitRequest.Auto;
-        private string _resultText = "Click Preview to fit the selected regions.";
+        private const string StartText = "Tick 'Live preview' to see the fit; it updates when you change regions or options.";
+        private string _resultText = StartText;
         private PropertyManagerPageLabel _planeInfo;
-        private SwAddin.SketchPlaneChoice _sketchOn;
+        private PropertyManagerPageCheckbox _planeAuto, _liveBox;
+        private SwAddin.SketchPlaneChoice _sketchOn, _selectedPlane;
+
+        // Live preview: checkboxes render in the SOLIDWORKS 2026 PropertyManager where buttons often don't.
+        // Changes mark the preview stale; a timer on the UI thread re-fits once SOLIDWORKS and MeshFit are idle.
+        private bool _live, _stale;
+        private System.Windows.Forms.Timer _timer;
 
         internal WizardPage(SwAddin addin, WizardKind kind) : base(addin, TitleOf(kind)) { _kind = kind; }
 
@@ -99,10 +106,11 @@ namespace MeshFit.SolidWorks
                 // open. The plane is taken from the selection made before the wizard opens instead.
                 var gp = Group((int)Id.GPlane, "Sketch Plane");
                 _planeInfo = Label(gp, (int)Id.PlaneInfo, "", "Where the profile sketch goes");
-                Button(gp, (int)Id.PlaneAuto, "Automatic plane", "Forget the selected plane and let MeshFit place the sketch plane");
+                _planeAuto = Check(gp, (int)Id.PlaneAutoCheck, "Automatic plane", "Ignore the plane selected before opening and let MeshFit place the sketch plane");
             }
 
             var gr = Group((int)Id.GRes, "Result");
+            _liveBox = Check(gr, (int)Id.Live, "Live preview", "Fit now and again whenever the regions or options change (Esc cancels a running fit)");
             Button(gr, (int)Id.Preview, "Preview", "Fit now and show the deviation map (Esc cancels)");
             _result = Label(gr, (int)Id.Result, _resultText, "Fit result");
             try { if (_result != null) _result.Height = 80; } catch { /* cosmetic */ }
@@ -112,10 +120,12 @@ namespace MeshFit.SolidWorks
         {
             S.WizardRegions.Clear();
             if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) S.WizardRegions.Add(S.ActiveRegion.Id);
-            _sketchOn = _kind == WizardKind.Extrusion ? Addin.TakeSelectedPlane() : null;
+            _sketchOn = _selectedPlane = _kind == WizardKind.Extrusion ? Addin.TakeSelectedPlane() : null;
             S.WizardActive = true;
             S.PickHandler = Toggle;
-            _resultText = "Click Preview to fit the selected regions.";
+            _resultText = StartText;
+            _live = _stale = false;
+            StartTimer();
             Addin.SetToolFromPage(PaintTool.PickRegion);
             S.RaiseChanged();
         }
@@ -125,12 +135,52 @@ namespace MeshFit.SolidWorks
             if (!S.WizardRegions.Remove(r.Id)) S.WizardRegions.Add(r.Id);
             S.ActiveRegion = r;
             S.ClearSketchPreview();
+            Stale();
             S.RaiseChanged();
             return true;
         }
 
+        private void Stale()
+        {
+            _stale = true;
+            if (_live) _resultText = "Updating…";
+        }
+
+        private void StartTimer()
+        {
+            StopTimer();
+            _timer = new System.Windows.Forms.Timer { Interval = 400 };
+            _timer.Tick += (s, e) => Guarded.Run($"{Title} live preview", Tick);
+            _timer.Start();
+        }
+
+        private void StopTimer()
+        {
+            if (_timer == null) return;
+            try { _timer.Stop(); _timer.Dispose(); } catch { /* best effort */ }
+            _timer = null;
+        }
+
+        private void Tick()
+        {
+            if (!_live || !_stale || S.Busy || S.IsStroking || !S.WizardActive) return;
+            _stale = false;
+            RunPreview();
+        }
+
+        private void RunPreview()
+        {
+            var regions = Selected();
+            if (regions.Count == 0) { _resultText = "Click one or more regions on the scan."; Refresh(); return; }
+            _resultText = "Fitting…";
+            Refresh();
+            Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); });
+        }
+
         protected override void Closed(bool ok)
         {
+            StopTimer();
+            _live = _stale = false;
             S.WizardActive = false;
             S.PickHandler = null;
             S.WizardRegions.Clear();
@@ -162,9 +212,11 @@ namespace MeshFit.SolidWorks
                 SetValue(_smooth, Math.Round(Math.Log10(Math.Max(1e-14, S.FitOptions.Freeform.Smoothing))));
             }
             foreach (var (id, req, _) in Shapes) if (_shapes.TryGetValue(id, out var o)) SetChecked(o, _shape == req);
-            SetCaption(_planeInfo, _sketchOn == null
-                ? "Automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again."
-                : $"Sketch on '{_sketchOn.Name}' (selected before opening).");
+            SetCaption(_planeInfo, _sketchOn != null ? $"Sketch on '{_sketchOn.Name}' (selected before opening)." :
+                _selectedPlane != null ? $"Automatic. Untick to sketch on '{_selectedPlane.Name}'." :
+                "Automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again.");
+            SetChecked(_planeAuto, _sketchOn == null);
+            SetChecked(_liveBox, _live);
             SetCaption(_result, _resultText);
         }
 
@@ -175,20 +227,18 @@ namespace MeshFit.SolidWorks
             switch ((Id)id)
             {
                 case Id.AddActive:
-                    if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) { S.WizardRegions.Add(S.ActiveRegion.Id); S.RaiseChanged(); }
+                    if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) { S.WizardRegions.Add(S.ActiveRegion.Id); Stale(); S.RaiseChanged(); }
                     break;
                 case Id.RemovePicked:
                     var sel = Selected();
-                    if (_picked >= 0 && _picked < sel.Count) { S.WizardRegions.Remove(sel[_picked].Id); _picked = -1; S.RaiseChanged(); }
+                    if (_picked >= 0 && _picked < sel.Count) { S.WizardRegions.Remove(sel[_picked].Id); _picked = -1; Stale(); S.RaiseChanged(); }
                     break;
-                case Id.ClearAll: S.WizardRegions.Clear(); S.ClearSketchPreview(); S.RaiseChanged(); break;
+                case Id.ClearAll: S.WizardRegions.Clear(); S.ClearSketchPreview(); Stale(); S.RaiseChanged(); break;
                 case Id.PlaneAuto: _sketchOn = null; Refresh(); break;
                 case Id.Preview:
-                    var regions = Selected();
-                    if (regions.Count == 0) { S.Say("Click one or more regions on the scan first."); return; }
-                    _resultText = "Fitting…";
-                    Refresh();
-                    Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); });
+                    if (Selected().Count == 0) { S.Say("Click one or more regions on the scan first."); return; }
+                    _stale = false;
+                    RunPreview();
                     break;
             }
         }
@@ -206,6 +256,7 @@ namespace MeshFit.SolidWorks
             // Locked: start the next feature with an empty selection.
             S.WizardRegions.Clear();
             S.ClearSketchPreview();
+            _stale = false;
             _resultText = "Created. Click the regions of the next feature.";
             S.RaiseChanged();
             Refresh();
@@ -213,13 +264,29 @@ namespace MeshFit.SolidWorks
 
         protected override void OptionChecked(int id)
         {
-            foreach (var (sid, req, _) in Shapes) if ((int)sid == id) _shape = req;
+            foreach (var (sid, req, _) in Shapes) if ((int)sid == id) { _shape = req; Stale(); }
         }
 
         protected override void CheckChanged(int id, bool check)
         {
-            if ((Id)id == Id.Clean)
-                S.Idealize.RoundDimensions = S.Idealize.SnapToAxes = S.Idealize.SnapToFeatures = S.Idealize.Tangency = check;
+            switch ((Id)id)
+            {
+                case Id.Clean:
+                    S.Idealize.RoundDimensions = S.Idealize.SnapToAxes = S.Idealize.SnapToFeatures = S.Idealize.Tangency = check;
+                    Stale();
+                    break;
+                case Id.Live:
+                    _live = check;
+                    if (check) Stale(); // fits on the next tick
+                    else if (_resultText == "Updating…") _resultText = StartText;
+                    break;
+                case Id.PlaneAutoCheck:
+                    if (!check && _selectedPlane == null)
+                        S.Say("No plane was selected before the wizard opened. Close it, select a plane or planar face, and open it again.");
+                    _sketchOn = check ? null : _selectedPlane;
+                    break;
+            }
+            S.RaiseChanged(); // queued page refresh, not inside SOLIDWORKS's notification
         }
 
         protected override void NumberChanged(int id, double value)
@@ -233,7 +300,10 @@ namespace MeshFit.SolidWorks
                 case Id.Cpu: c?.SetFreeform((int)Math.Round(value), null, null); break;
                 case Id.Cpv: c?.SetFreeform(null, (int)Math.Round(value), null); break;
                 case Id.Smooth: c?.SetFreeform(null, null, (int)Math.Round(value)); break;
+                default: return;
             }
+            Stale();
+            S.RaiseChanged();
         }
 
         protected override void ListChanged(int id, int item)

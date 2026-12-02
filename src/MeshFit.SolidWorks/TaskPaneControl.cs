@@ -1283,7 +1283,8 @@ namespace MeshFit.SolidWorks
             Run(() => { Report("Reading the facets of the SOLIDWORKS bodies", null); _addin.UseBodies(); return "Mesh taken from SOLIDWORKS bodies."; }, title: "Reading bodies");
 
         /// <summary>Analyse the region as an extrusion / revolution (worker thread), then build sketch + feature.</summary>
-        private void CreateSketched(bool revolve, bool autoNext = true, Action<bool> finished = null, List<Region> regions = null)
+        private void CreateSketched(bool revolve, bool autoNext = true, Action<bool> finished = null, List<Region> regions = null,
+                                    SwAddin.SketchPlaneChoice sketchOn = null)
         {
             if (regions == null ? !NeedRegion() : regions.Count == 0 || !NeedMesh()) { finished?.Invoke(false); return; }
             ApplyFitSettings();
@@ -1315,7 +1316,7 @@ namespace MeshFit.SolidWorks
                 Run(() =>
                 {
                     string msg = revolve ? _addin.CreateRevolvedSurface(r, (RevolutionProfile)prof, Report)
-                                         : _addin.CreateExtrudedSurface(r, (ExtrusionProfile)prof, Report);
+                                         : _addin.CreateExtrudedSurface(r, (ExtrusionProfile)prof, Report, sketchOn);
                     _result.Text = msg + Environment.NewLine + "Profile: " + prof.Describe(1000, "mm");
                     ok = r.FeatureName != null;
                     if (ok && regions != null) foreach (var x in regions) { x.FeatureName = r.FeatureName; x.SurfaceHidden = false; }

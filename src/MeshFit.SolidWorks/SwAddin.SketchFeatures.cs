@@ -17,29 +17,78 @@ namespace MeshFit.SolidWorks
     /// </summary>
     public sealed partial class SwAddin
     {
-        internal string CreateExtrudedSurface(Region r, ExtrusionProfile p, Action<string, double?> progress = null)
+        /// <summary>
+        /// A plane or planar face the user chose for the extrusion's sketch (Extrusion Wizard), with its geometry.
+        /// </summary>
+        internal sealed class SketchPlaneChoice
+        {
+            public object Entity;      // Feature (reference plane) or Face2
+            public Frame Frame;
+            public string Name;
+        }
+
+        internal string CreateExtrudedSurface(Region r, ExtrusionProfile p, Action<string, double?> progress = null, SketchPlaneChoice on = null)
         {
             var doc = RequirePartDoc();
-            progress?.Invoke("Creating the sketch plane", 0.1);
-            var plane = CreatePlane(doc, p.Plane, $"{r.Name} sketch plane");
-            progress?.Invoke("Sketching lines and arcs", 0.3);
-            var sketch = CreateProfileSketch(doc, plane, p, $"{r.Name} profile", null);
-            progress?.Invoke("Extruding the surface", 0.6);
-            Feature feat = null;
-            foreach (bool reverse in new[] { false, true })
+            Vec3 dir = p.Plane.ZAxis, shift = Vec3.Zero;
+            Action selectBase;
+            if (on != null)
             {
+                // The profile is moved along the extrusion direction onto the chosen plane; the extrusion then
+                // starts at the offset that brings it back onto the scan.
+                double cos = Math.Abs(on.Frame.ZAxis.Dot(dir));
+                if (cos < Math.Cos(0.5 * Math.PI / 180))
+                    throw new InvalidOperationException($"'{on.Name}' is {Math.Acos(Math.Min(1, cos)) * 180 / Math.PI:0.#}° from square to the extrusion direction. " +
+                                                        "Choose a plane perpendicular to it, or leave the sketch plane empty for an automatic one.");
+                double t = (on.Frame.Origin - p.Plane.Origin).Dot(on.Frame.ZAxis) / dir.Dot(on.Frame.ZAxis);
+                shift = dir * t;
+                selectBase = () => SelectEntity(on.Entity);
+                progress?.Invoke($"Sketching on '{on.Name}'", 0.2);
+            }
+            else
+            {
+                progress?.Invoke("Creating the sketch plane", 0.1);
+                var plane = CreatePlane(doc, p.Plane, $"{r.Name} sketch plane");
+                selectBase = () => plane.Select2(false, 0);
+            }
+            progress?.Invoke("Sketching lines and arcs", 0.3);
+            var sketch = CreateProfileSketch(doc, selectBase, p, $"{r.Name} profile", null, shift);
+            progress?.Invoke("Extruding the surface", 0.6);
+            double offset = shift.Length;
+            // Start at the sketch plane, or at ±offset from it; flip the direction if needed. The first
+            // combination whose surface lies on the scan wins.
+            var attempts = offset < 1e-7
+                ? new[] { (false, 0.0), (true, 0.0) }
+                : new[] { (false, offset), (true, offset), (false, -offset), (true, -offset) };
+            Feature feat = null;
+            for (int i = 0; i < attempts.Length; i++)
+            {
+                var (reverse, off) = attempts[i];
                 doc.ClearSelection2(true);
                 sketch.Select2(false, 0);
-                doc.FeatureManager.FeatureExtruRefSurface3(true, reverse, (int)swStartConditions_e.swStartSketchPlane, 0,
+                int start = off == 0 ? (int)swStartConditions_e.swStartSketchPlane : (int)swStartConditions_e.swStartOffset;
+                doc.FeatureManager.FeatureExtruRefSurface3(true, reverse, start, off,
                     (int)swEndConditions_e.swEndCondBlind, (int)swEndConditions_e.swEndCondBlind, p.Depth, 0,
                     false, false, false, false, 0, 0, false, false, false, false, false, false, false, false);
                 feat = doc.FeatureByPositionReverse(0) as Feature;
-                if (feat == null || feat == sketch) throw new InvalidOperationException("SOLIDWORKS did not create the extruded surface.");
+                if (feat == null || feat == sketch)
+                {
+                    feat = null;
+                    if (i == attempts.Length - 1) throw new InvalidOperationException("SOLIDWORKS did not create the extruded surface.");
+                    continue;                // e.g. a negative offset SOLIDWORKS refuses: try the next combination
+                }
                 if (CoversRegion(feat, r)) break;
-                if (reverse) break;          // keep the second attempt either way
+                if (i == attempts.Length - 1) break;     // keep the last attempt either way
                 DeleteFeature(doc, feat);
             }
-            return Finish(doc, feat, r, $"{r.Name} extrude", $"extruded surface, depth {p.Depth * 1000:0.###} mm");
+            string where = on != null ? $" on '{on.Name}'" + (offset >= 1e-7 ? $", starting {offset * 1000:0.###} mm from it" : "") : "";
+            return Finish(doc, feat, r, $"{r.Name} extrude", $"extruded surface, depth {p.Depth * 1000:0.###} mm{where}");
+        }
+
+        private static void SelectEntity(object e)
+        {
+            bool ok = e is Feature f ? f.Select2(false, 0) : e is Entity en && en.Select4(false, null);
+            if (!ok) throw new InvalidOperationException("Could not select the chosen sketch plane. Select it again.");
         }
 
         internal string CreateRevolvedSurface(Region r, RevolutionProfile p, Action<string, double?> progress = null)
@@ -52,11 +101,11 @@ namespace MeshFit.SolidWorks
             double y0 = p.Segments.Min(s => Math.Min(s.Y0, s.Y1)), y1 = p.Segments.Max(s => Math.Max(s.Y0, s.Y1));
             double pad = 0.1 * (y1 - y0 + 1e-6);
             SketchSegment centre = null;
-            var sketch = CreateProfileSketch(doc, plane, p, $"{r.Name} profile", (sm, toSketch) =>
+            var sketch = CreateProfileSketch(doc, () => plane.Select2(false, 0), p, $"{r.Name} profile", (sm, toSketch) =>
             {
                 var a = toSketch(p.To3D(0, y0 - pad)); var b = toSketch(p.To3D(0, y1 + pad));
                 centre = sm.CreateCenterLine(a.X, a.Y, 0, b.X, b.Y, 0);
-            });
+            }, Vec3.Zero);
             string centreName = centre?.GetName();
             progress?.Invoke("Revolving the surface", 0.6);
             bool full = p.Sweep >= 2 * Math.PI - 1e-6;
@@ -85,18 +134,21 @@ namespace MeshFit.SolidWorks
 
         /// <summary>
         /// A reference plane through the frame's origin with the frame's normal: a standard plane when it
-        /// coincides with Front/Top/Right, otherwise a plane through three points of a helper 3D sketch.
+        /// coincides with Front/Top/Right, a plane offset from one of them when it is parallel to it (no helper
+        /// sketch: a clean, dimensioned plane), otherwise a plane through three points of a helper 3D sketch.
         /// </summary>
         private Feature CreatePlane(IModelDoc2 doc, Frame f, string name)
         {
             var standards = new[] { ("Front Plane", Vec3.UnitZ), ("Top Plane", Vec3.UnitY), ("Right Plane", Vec3.UnitX) };
             foreach (var (std, n) in standards)
             {
-                if (Math.Abs(f.ZAxis.Dot(n)) > Math.Cos(1e-3) && Math.Abs(f.Origin.Dot(n)) < 1e-7)
-                {
-                    var fe = FindStandardPlane(doc, n);
-                    if (fe != null) return fe;
-                }
+                if (Math.Abs(f.ZAxis.Dot(n)) <= Math.Cos(1e-3)) continue;
+                var fe = FindStandardPlane(doc, n);
+                if (fe == null) continue;
+                double d = f.Origin.Dot(n);
+                if (Math.Abs(d) < 1e-7) return fe;
+                var off = OffsetPlane(doc, fe, n, d, name);
+                if (off != null) return off;
             }
             double l = 0.05;
             var pts = new[] { f.Origin, f.Origin + f.XAxis * l, f.Origin + f.YAxis * l };
@@ -128,6 +180,31 @@ namespace MeshFit.SolidWorks
             return plane;
         }
 
+        /// <summary>
+        /// Plane parallel to a standard plane at signed distance <paramref name="d"/> along <paramref name="n"/>.
+        /// SOLIDWORKS picks the side itself, so the result is checked and flipped; null if neither side lands.
+        /// </summary>
+        private Feature OffsetPlane(IModelDoc2 doc, Feature standard, Vec3 n, double d, string name)
+        {
+            int dist = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Distance;
+            int flip = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_OptionFlip;
+            foreach (int c in new[] { dist, dist | flip })
+            {
+                doc.ClearSelection2(true);
+                if (!standard.Select2(false, 0)) return null;
+                var plane = doc.FeatureManager.InsertRefPlane(c, Math.Abs(d), 0, 0, 0, 0) as Feature;
+                doc.ClearSelection2(true);
+                if (plane == null) continue;
+                if (TryGetPlane(plane, out var fr, out _, out _) && Math.Abs(fr.Origin.Dot(n) - d) < 1e-6)
+                {
+                    try { plane.Name = name; } catch { }
+                    return plane;
+                }
+                DeleteFeature(doc, plane);
+            }
+            return null;
+        }
+
         private static Feature FindStandardPlane(IModelDoc2 doc, Vec3 normal)
         {
             // The first three reference planes of a part are Front, Top, Right (names are localised).
@@ -138,19 +215,22 @@ namespace MeshFit.SolidWorks
             return planes.Count == 3 ? planes[idx] : null;
         }
 
-        /// <summary>Sketch on the plane with the profile's lines and arcs (model → sketch coordinates via the sketch transform).</summary>
-        private Feature CreateProfileSketch(IModelDoc2 doc, Feature plane, SketchProfile p, string name,
-                                           Action<SketchManager, Func<Vec3, Vec3>> extra)
+        /// <summary>
+        /// Sketch on the selected base with the profile's lines and arcs (model → sketch coordinates via the sketch
+        /// transform). <paramref name="shift"/> moves the profile in model space first (onto a chosen plane).
+        /// </summary>
+        private Feature CreateProfileSketch(IModelDoc2 doc, Action selectBase, SketchProfile p, string name,
+                                           Action<SketchManager, Func<Vec3, Vec3>> extra, Vec3 shift)
         {
             var sm = doc.SketchManager;
             doc.ClearSelection2(true);
-            plane.Select2(false, 0);
+            selectBase();
             sm.InsertSketch(true);
             var sketch = sm.ActiveSketch ?? throw new InvalidOperationException("Could not open a sketch on the plane.");
             var xf = sketch.ModelToSketchTransform;
             Func<Vec3, Vec3> toSketch = q =>
             {
-                var mp = (MathPoint)_math.CreatePoint(q.ToArray());
+                var mp = (MathPoint)_math.CreatePoint((q + shift).ToArray());
                 var a = (double[])((MathPoint)mp.MultiplyTransform(xf)).ArrayData;
                 return new Vec3(a[0], a[1], a[2]);
             };
@@ -205,11 +285,13 @@ namespace MeshFit.SolidWorks
             return d[d.Count / 2] < Math.Max(5 * Session.FitOptions.Tolerance, 1e-4);
         }
 
-        private static void DeleteFeature(IModelDoc2 doc, Feature f)
+        private void DeleteFeature(IModelDoc2 doc, Feature f)
         {
             doc.ClearSelection2(true);
             f.Select2(false, 0);
-            doc.Extension.DeleteSelection2(0);
+            Session.InternalDelete = true;
+            try { doc.Extension.DeleteSelection2(0); }
+            finally { Session.InternalDelete = false; }
         }
 
         private string Finish(IModelDoc2 doc, Feature feat, Region r, string name, string what)

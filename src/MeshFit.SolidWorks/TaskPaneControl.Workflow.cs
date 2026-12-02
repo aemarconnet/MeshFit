@@ -129,14 +129,14 @@ namespace MeshFit.SolidWorks
         }
 
         /// <summary>Creates the SOLIDWORKS features for the wizard's regions.</summary>
-        internal void WizardCreate(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done)
+        internal void WizardCreate(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done, SwAddin.SketchPlaneChoice sketchOn = null)
         {
             Guard(() =>
             {
                 if (kind == WizardKind.Extrusion || kind == WizardKind.Revolution)
                 {
                     CreateSketched(kind == WizardKind.Revolution, autoNext: false,
-                        finished: ok => done?.Invoke(ok ? _status.Text : "Not created: " + _status.Text), regions: regions);
+                        finished: ok => done?.Invoke(ok ? _status.Text : "Not created: " + _status.Text), regions: regions, sketchOn: sketchOn);
                     return;
                 }
                 foreach (var r in regions.Where(r => r.Request != request || r.Fit == null)) { r.Request = request; r.Fit = null; }

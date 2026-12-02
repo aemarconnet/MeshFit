@@ -66,6 +66,7 @@ namespace MeshFit.SolidWorks
                 _app = (ISldWorks)thisSw;
                 Guarded.Write($"MeshFit {typeof(SwAddin).Assembly.GetName().Version} connecting to SOLIDWORKS {_app.RevisionNumber()}");
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Guarded.Write("UNHANDLED (terminating=" + e.IsTerminating + "): " + e.ExceptionObject);
+                Guarded.InstallFirstChanceLog(System.Threading.Thread.CurrentThread.ManagedThreadId);
                 _cookie = cookie;
                 _app.SetAddinCallbackInfo2(0, this, cookie);
                 _math = (IMathUtility)_app.GetMathUtility();
@@ -328,9 +329,7 @@ namespace MeshFit.SolidWorks
                     var old = FindFeature(r);
                     if (old != null && replace(r))
                     {
-                        doc.ClearSelection2(true);
-                        old.Select2(false, 0);
-                        doc.Extension.DeleteSelection2(0);
+                        DeleteFeature(doc, old);
                     }
                     var feat = builder.CreateFeature(part, r.Fit.Surface, Session.RegionPoints(r, 3000), Session.ExtentMargin, r.Name, out string how);
                     r.FeatureName = feat.Name;

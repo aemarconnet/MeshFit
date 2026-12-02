@@ -18,6 +18,12 @@ namespace MeshFit.SolidWorks
         /// <summary>True while a modeling wizard is open (other regions are drawn dimmed).</summary>
         public bool WizardActive { get; set; }
 
+        /// <summary>
+        /// Set while MeshFit itself deletes a feature (retrying a direction, replacing a plane). User deletes are
+        /// blocked while a wizard is open: deleting features with a wizard page open crashed SOLIDWORKS.
+        /// </summary>
+        public bool InternalDelete { get; set; }
+
         /// <summary>While set, a Pick Region click goes here (return true when handled) instead of activating the region.</summary>
         public Func<Region, bool> PickHandler { get; set; }
 

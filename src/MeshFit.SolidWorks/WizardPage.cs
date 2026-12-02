@@ -24,6 +24,7 @@ namespace MeshFit.SolidWorks
             GSel = 1, List, Summary, AddActive, RemovePicked, ClearAll,
             GShape = 20, Auto, Plane, Cylinder, Cone, Sphere, Torus,
             GOpt = 40, TolLbl, Tol, Clean, ExtLbl, Extend, SnapLbl, Snap, CpuLbl, Cpu, CpvLbl, Cpv, SmoothLbl, Smooth,
+            GPlane = 60, PlaneSel, PlaneInfo,
             GRes = 70, Preview, Result,
         }
 
@@ -44,6 +45,10 @@ namespace MeshFit.SolidWorks
         private int _picked = -1;
         private FitRequest _shape = FitRequest.Auto;
         private string _resultText = "Click Preview to fit the selected regions.";
+        private const int PlaneMark = 1;
+        private PropertyManagerPageSelectionbox _planeBox;
+        private PropertyManagerPageLabel _planeInfo;
+        private SwAddin.SketchPlaneChoice _sketchOn;
 
         internal WizardPage(SwAddin addin, WizardKind kind) : base(addin, TitleOf(kind)) { _kind = kind; }
 
@@ -89,6 +94,26 @@ namespace MeshFit.SolidWorks
                 _smooth = Number(go, (int)Id.SmoothLbl, (int)Id.Smooth, "Smoothing (10^x)", "Higher (e.g. -8) = fairer, lower = closer to the scan", swNumberboxUnitType_e.swNumberBox_UnitlessInteger, -14, -2, 1);
             }
 
+            if (_kind == WizardKind.Extrusion)
+            {
+                var gp = Group((int)Id.GPlane, "Sketch Plane");
+                _planeBox = Add<PropertyManagerPageSelectionbox>(gp, (int)Id.PlaneSel, swPropertyManagerPageControlType_e.swControlType_Selectionbox, "Sketch plane",
+                    "Optional: a reference plane (pick it in the flyout FeatureManager tree) or a planar face, square to the extrusion direction. " +
+                    "The profile is sketched on it and the extrusion starts at the scan. Empty = automatic plane.");
+                if (_planeBox != null)
+                {
+                    try
+                    {
+                        _planeBox.SingleEntityOnly = true;
+                        _planeBox.Mark = PlaneMark;
+                        _planeBox.SetSelectionFilters(new[] { (int)swSelectType_e.swSelDATUMPLANES, (int)swSelectType_e.swSelFACES });
+                        _planeBox.Height = 20;
+                    }
+                    catch { /* cosmetic */ }
+                }
+                _planeInfo = Label(gp, (int)Id.PlaneInfo, "", "Where the profile sketch goes");
+            }
+
             var gr = Group((int)Id.GRes, "Result");
             Button(gr, (int)Id.Preview, "Preview", "Fit now and show the deviation map (Esc cancels)");
             _result = Label(gr, (int)Id.Result, _resultText, "Fit result");
@@ -99,6 +124,7 @@ namespace MeshFit.SolidWorks
         {
             S.WizardRegions.Clear();
             if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) S.WizardRegions.Add(S.ActiveRegion.Id);
+            _sketchOn = null;
             S.WizardActive = true;
             S.PickHandler = Toggle;
             _resultText = "Click Preview to fit the selected regions.";
@@ -148,7 +174,28 @@ namespace MeshFit.SolidWorks
                 SetValue(_smooth, Math.Round(Math.Log10(Math.Max(1e-14, S.FitOptions.Freeform.Smoothing))));
             }
             foreach (var (id, req, _) in Shapes) if (_shapes.TryGetValue(id, out var o)) SetChecked(o, _shape == req);
+            SetCaption(_planeInfo, _sketchOn == null
+                ? "Automatic: Front/Top/Right, a plane offset from one of them, or a 3-point plane when the direction is angled."
+                : $"Sketch on '{_sketchOn.Name}'.");
             SetCaption(_result, _resultText);
+        }
+
+        protected override bool AcceptSelection(int id, object selection, int selType)
+        {
+            if ((Id)id != Id.PlaneSel) return false;
+            if (selType == (int)swSelectType_e.swSelDATUMPLANES) return true;
+            return selection is Face2 f && f.GetSurface() is Surface s && s.IsPlane();
+        }
+
+        protected override void SelectionChanged(int id, int count)
+        {
+            if ((Id)id != Id.PlaneSel) return;
+            var sel = count > 0 ? Addin.SelectedObject(PlaneMark) : null;
+            if (sel != null && Addin.TryGetPlane(sel, out var frame, out var feature, out var name))
+                _sketchOn = new SwAddin.SketchPlaneChoice { Entity = (object)feature ?? sel, Frame = frame, Name = name };
+            else if (count == 0)
+                _sketchOn = null;
+            Refresh();
         }
 
         private FitRequest Request => _kind == WizardKind.MeshFit ? FitRequest.Freeform : _shape;
@@ -179,8 +226,8 @@ namespace MeshFit.SolidWorks
         {
             var regions = Selected();
             if (regions.Count == 0) { S.Say($"{Title}: no region selected, nothing created."); return null; }
-            var kind = _kind; var req = Request;
-            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; });
+            var kind = _kind; var req = Request; var on = _kind == WizardKind.Extrusion ? _sketchOn : null;
+            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; }, on);
         }
 
         protected override void AcceptedWhilePinned()

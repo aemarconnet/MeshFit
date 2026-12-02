@@ -56,6 +56,47 @@ namespace MeshFit.SolidWorks
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         private static extern int GetGuiResources(IntPtr hProcess, int uiFlags);
 
+        [ThreadStatic] private static bool _inFirstChance;
+        private static int _firstChanceLogged;
+        private static DateTime _firstChanceWindow = DateTime.MinValue;
+        private static string _lastFirstChance;
+        private const int MaxFirstChanceLinesPerMinute = 20;
+
+        /// <summary>
+        /// Logs .NET exceptions raised on the SOLIDWORKS UI thread as they are thrown (before any handler runs).
+        /// A managed exception that escapes a window procedure kills SOLIDWORKS before any catch or the
+        /// UnhandledException event can log it; this line is then the only record of what was thrown and where.
+        /// At most 20 lines a minute, repeats skipped; cancellations are skipped.
+        /// </summary>
+        public static void InstallFirstChanceLog(int uiThreadId)
+        {
+            AppDomain.CurrentDomain.FirstChanceException += (s, e) =>
+            {
+                if (_inFirstChance || System.Threading.Thread.CurrentThread.ManagedThreadId != uiThreadId) return;
+                if (e.Exception is OperationCanceledException) return;
+                _inFirstChance = true;
+                try
+                {
+                    string key = e.Exception.GetType().FullName + ": " + e.Exception.Message;
+                    if (key == _lastFirstChance) return;
+                    _lastFirstChance = key;
+                    var now = DateTime.UtcNow;
+                    if (now - _firstChanceWindow > TimeSpan.FromMinutes(1)) { _firstChanceWindow = now; _firstChanceLogged = 0; }
+                    if (++_firstChanceLogged > MaxFirstChanceLinesPerMinute) return;
+                    var st = new System.Diagnostics.StackTrace(1, false);
+                    var sb = new System.Text.StringBuilder();
+                    for (int i = 0; i < Math.Min(14, st.FrameCount); i++)
+                    {
+                        var mth = st.GetFrame(i)?.GetMethod();
+                        if (mth != null) sb.Append("\n      at ").Append(mth.DeclaringType?.FullName).Append('.').Append(mth.Name);
+                    }
+                    Write($"first-chance {key}{sb}");
+                }
+                catch { }
+                finally { _inFirstChance = false; }
+            };
+        }
+
         public static void Write(string line)
         {
             try

@@ -32,6 +32,7 @@ namespace MeshFit.SolidWorks
         private readonly Session _session;
         private readonly OverlayRenderer _renderer;
         private readonly InputWindow _input;
+        private readonly PartDoc _part;
         private ScreenProjector _projector;
         private readonly Stopwatch _redrawClock = Stopwatch.StartNew();
         private bool _disposed;
@@ -51,6 +52,9 @@ namespace MeshFit.SolidWorks
             _view.BufferSwapNotify += OnBufferSwap;
             _view.DestroyNotify2 += OnDestroy;
             _view.ViewChangeNotify += OnViewChange;
+            _part = doc as PartDoc;
+            try { if (_part != null) _part.DeleteSelectionPreNotify += OnDeleteSelectionPre; }
+            catch (Exception ex) { Guarded.Write("Delete guard not available: " + ex.Message); }
             _session.HoverChanged += ThrottledRedraw;
 
             try
@@ -262,6 +266,22 @@ namespace MeshFit.SolidWorks
             try { _view.GraphicsRedraw(null); } catch { /* view closing */ }
         }
 
+        /// <summary>
+        /// Deleting features while a MeshFit wizard page is open crashed SOLIDWORKS (twice, in its own .NET code).
+        /// Returning 1 (S_FALSE) cancels the delete; MeshFit's own deletes pass.
+        /// </summary>
+        private int OnDeleteSelectionPre()
+        {
+            try
+            {
+                if (!_session.WizardActive || _session.InternalDelete) return 0;
+                Guarded.Step("Delete blocked while a wizard is open");
+                _session.Say("Close the wizard (✔ or ✖) before deleting features.");
+                return 1;
+            }
+            catch (Exception ex) { Guarded.Report("delete pre-notify", ex); return 0; }
+        }
+
         private int OnDestroy(int destroyType)
         {
             Dispose();
@@ -280,6 +300,7 @@ namespace MeshFit.SolidWorks
                 _view.BufferSwapNotify -= OnBufferSwap;
                 _view.DestroyNotify2 -= OnDestroy;
                 _view.ViewChangeNotify -= OnViewChange;
+                if (_part != null) _part.DeleteSelectionPreNotify -= OnDeleteSelectionPre;
             }
             catch { /* SOLIDWORKS already released the view */ }
         }
@@ -349,8 +370,19 @@ namespace MeshFit.SolidWorks
                             break;
                     }
                 }
-                catch (Exception ex) { Trace.WriteLine("MeshFit input: " + ex); }
-                base.WndProc(ref m);
+                catch (Exception ex) { Guarded.Report("view input", ex); }
+
+                // This NativeWindow is the outermost managed frame around the SOLIDWORKS view's own window
+                // procedure. While SOLIDWORKS handles a click (selection, PropertyManager routing, nested message
+                // loops) it can run .NET code that throws; without this catch the exception unwinds out of our
+                // subclass and terminates SOLIDWORKS (crash reports: USER32 â clr â System.Windows.Forms â mfc â
+                // sldworks â â¦ â RaiseException, with nothing in MeshFit.log). Contain it and log the details.
+                try { base.WndProc(ref m); }
+                catch (Exception ex)
+                {
+                    Guarded.Report($"SOLIDWORKS view message 0x{m.Msg:X4}", ex);
+                    try { _h._session.Say("SOLIDWORKS raised an error handling that click (logged). Save your work."); } catch { }
+                }
             }
 
             private void Capture(bool on)

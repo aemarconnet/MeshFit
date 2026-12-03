@@ -27,6 +27,7 @@ namespace MeshFit.SolidWorks
         {
             ("Region Groups…", Cmd.RegionGroups, "Auto Segment the scan into regions and fix them", true),
             ("Surface Primitives…", Cmd.SurfacePrimitives, "Planes, cylinders, cones, spheres and tori from regions", false),
+            ("Reference Geometry…", Cmd.ReferenceGeometry, "Reference planes and axes (cylinders, cones) from regions", false),
             ("Mesh Sketch…", Cmd.MeshSketch, "Section the scan with a plane and sketch lines and arcs", false),
             ("Flood Fill", Cmd.ToolSmartFill, "Click or drag to fill smooth areas", true),
             ("Paint Brush", Cmd.ToolBrush, "Drag to paint with the brush", true),
@@ -45,7 +46,7 @@ namespace MeshFit.SolidWorks
             ("Grow ring", Cmd.GrowRing, "Add one ring of triangles around the active region", false),
             ("Shrink ring", Cmd.ShrinkRing, "Remove the outer ring of triangles", false),
             ("Clean up paint", Cmd.CleanUp, "Remove stray specks, fill holes and smooth the jagged brush edge", false),
-            ("\"Clear region@\"", Cmd.ClearRegion, "Unselect every triangle of the active region", false),
+            ("\"Clear selection (Esc)@\"", Cmd.ClearRegion, "Unselect every triangle of the current selection (Undo restores it)", false),
             ("Brush bigger", Cmd.BrushBigger, "Increase the brush diameter (or Ctrl/Shift + wheel up)", false),
             ("\"Brush smaller@\"", Cmd.BrushSmaller, "Decrease the brush diameter (or Ctrl/Shift + wheel down)", false),
             ("Grow to fillets", Cmd.GrowToFillets, "Grow the region up to the adjacent fillets / feature lines", false),
@@ -57,7 +58,8 @@ namespace MeshFit.SolidWorks
             ("Create extruded surface (sketch)", Cmd.CreateExtrude, "Sketch the region's profile with lines and arcs and extrude it as a surface", true),
             ("Create revolved surface (sketch)", Cmd.CreateRevolve, "Sketch the region's profile with lines and arcs and revolve it as a surface", true),
             ("Next feature", Cmd.NextFeature, "Finish this region and start painting the next feature", true),
-            ("\"Create surface@\"", Cmd.CreateSurface, "Create the SOLIDWORKS surface for the active region", false),
+            ("Create surface", Cmd.CreateSurface, "Create the SOLIDWORKS surface for the active region", false),
+            ("\"Create plane / axis@\"", Cmd.CreateReference, "Reference plane (flat region) or central axis (cylinder, cone) from the active region", true),
             ("Accuracy analyzer", Cmd.AnalyzeCad, "Colour the scan by its distance to the bodies in the part", false),
             ("Position mesh…", Cmd.PositionMesh, "Open the wizard that places the mesh relative to the part origin", false),
             ("\"Unload mesh@\"", Cmd.UnloadMesh, "Remove the mesh from MeshFit (offers to save the project)", false),
@@ -77,6 +79,17 @@ namespace MeshFit.SolidWorks
             foreach (var sel in MenuSelectTypes)
             {
                 int st = (int)sel;
+                // Clear Selection sits on the main right-click menu (not in the MeshFit submenu) and on the
+                // context toolbar, so it is always one click away.
+                {
+                    const string top = "Clear MeshFit Selection (Esc)", topHint = ",Unselect every triangle of the current MeshFit selection (Undo restores it)";
+                    string cb = "OnMenu" + Cmd.ClearRegion, en = "OnMenuEnable" + Cmd.ClearRegion;
+                    if (_app.AddMenuPopupItem3((int)swDocumentTypes_e.swDocPART, _cookie, st, top, cb, en, topHint, "") >= 0)
+                        _addedItems.Add((st, top, cb, en, topHint));
+                    if (frame != null)
+                        frame.AddMenuPopupIcon3((int)swDocumentTypes_e.swDocPART, st, "MeshFit: Clear Selection (Esc)",
+                            _cookie, cb, en, "", new[] { WriteMenuIcon(iconDir, Cmd.ClearRegion) });
+                }
                 foreach (var (text, cmd, hint, icon) in MenuItems)
                 {
                     string name = text.StartsWith("\"") ? "\"MeshFit@" + text.Substring(1) : "MeshFit@" + text;
@@ -141,6 +154,8 @@ namespace MeshFit.SolidWorks
                 case Cmd.ModeRemove: return Session.RemoveMode ? 3 : 1;
                 case Cmd.Undo: return Session.Regions.CanUndo ? 1 : 0;
                 case Cmd.Redo: return Session.Regions.CanRedo ? 1 : 0;
+                case Cmd.ClearRegion:
+                    return Session.WizardActive && Session.WizardRegions.Count > 0 || Session.ActiveRegion?.TriangleCount > 0 ? 1 : 0;
                 case Cmd.CreateSurface:
                 case Cmd.CreateExtrude:
                 case Cmd.CreateRevolve:
@@ -148,7 +163,7 @@ namespace MeshFit.SolidWorks
                 case Cmd.FillIslands:
                 case Cmd.GrowRing:
                 case Cmd.ShrinkRing:
-                case Cmd.ClearRegion:
+                case Cmd.CreateReference:
                 case Cmd.CleanUp:
                 case Cmd.Optimize:
                 case Cmd.AnalyzeFillet:
@@ -240,5 +255,7 @@ namespace MeshFit.SolidWorks
         public int OnMenuEnableMeshSketch() => Enable(Cmd.MeshSketch);
         public int OnMenuEnableToolRectangle() => Enable(Cmd.ToolRectangle);
         public int OnMenuEnableToolFreehand() => Enable(Cmd.ToolFreehand);
+        public int OnMenuEnableReferenceGeometry() => Enable(Cmd.ReferenceGeometry);
+        public int OnMenuEnableCreateReference() => Enable(Cmd.CreateReference);
     }
 }

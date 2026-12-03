@@ -139,14 +139,14 @@ work:
 |---|---|
 | **Scan** | **Import Mesh**, Mesh Body, Unload Mesh |
 | **Align** | **Align Scan** (numeric, mates or automatic) |
-| **Regions** | **Region Groups**; selection modes Paint Brush, Flood Fill, Rectangle, Freehand, Fillet Band, Pick Region; Extend To Similar, Remove, Clear Selection, Region List |
+| **Regions** | **Region Groups**, **Clear Selection**; selection modes Paint Brush, Flood Fill, Rectangle, Freehand, Fillet Band, Pick Region; Extend To Similar, Remove, Region List |
 | **Sketch** | **Mesh Sketch**, Boundary Curves |
-| **Model** | **Surface Primitives**, Extrusion Wizard, Revolution Wizard, Mesh Fit |
-| **Analyze** | **Accuracy Analyzer**, Measure Fillet, Curvature Map, Zebra |
+| **Model** | **Surface Primitives**, **Reference Geometry**, Extrusion Wizard, Revolution Wizard, Mesh Fit |
+| **Analyze** | **Accuracy Analyzer**, Measure Fillet, Curvature Map, Zebra, Region Colors |
 | **Output** | Hide / Show Surfaces, Export IGES, Save / Open Project, Settings |
 
-Bold commands are the large buttons. The paint tools and wizards are stacked with their names, and
-the rest are icons with tooltips. The active selection mode, Remove and Curvature Map show as
+Bold commands are the large buttons. Every other button is a small icon with its name beside it,
+stacked three high. The active selection mode, Remove, Curvature Map and Region Colors show as
 pressed.
 
 ### 1. Region Groups (regions first)
@@ -178,7 +178,7 @@ their own PropertyManager:
 - **Regions:**
   - The active region is preselected.
   - Click regions on the scan to add or remove them. They light up amber and the rest dim.
-- **Shape:** Surface Primitives only. Automatic (the simplest type within tolerance), or Plane,
+- **Shape:** Surface Primitives and Reference Geometry. Automatic (the simplest type within tolerance), or Plane,
   Cylinder, Cone, Sphere or Torus.
 - **Options:** tolerance and Clean geometry. Also:
   - Extension past the region (Surface Primitives, Mesh Fit).
@@ -190,6 +190,13 @@ their own PropertyManager:
     axis.
 - **✔** creates the features:
   - Surface Primitives and Mesh Fit: a surface for each region.
+  - Surface Primitives has **Create as**: Surfaces, Reference geometry, or Both.
+  - **Reference Geometry** (the same page, set to reference geometry): a flat region becomes a
+    SOLIDWORKS reference plane (or an offset of Front/Top/Right when it is parallel to one); a
+    cylinder, cone or torus becomes its central reference axis (built on a hidden 3D-sketch line that
+    spans the region); a sphere becomes a 3D-sketch point at its centre. Model from this core
+    geometry instead of from surface patches. Quick version for the active region: right-click →
+    Quick create → Reference plane / central axis.
   - Extrusion and Revolution Wizards: one feature, an editable lines-and-arcs sketch with an
     extruded or revolved surface.
 - **Pushpin.** It works as Design X's *Lock*: after ✔ the wizard stays open with an empty selection
@@ -222,7 +229,12 @@ Then use SOLIDWORKS's own Extrude, Revolve or Cut.
 - **Ctrl + click** paints a straight stroke.
 - **Ctrl/Shift + wheel** sizes the brush.
 - **Shift** removes while held.
-- **Esc** cancels a running job or leaves the selection mode.
+- **Esc**, one step per press: cancels a running job → clears the selection → turns the selection
+  tool off → hides the curvature / accuracy colours → hides the region colours (**Region Colors** on
+  the MeshFit tab shows them again). While a MeshFit PropertyManager page is open, Esc only cancels
+  running work (SOLIDWORKS uses Esc to close the page).
+- **Clear MeshFit Selection (Esc)** is on the main right-click menu, the context toolbar, the ribbon
+  (large button) and the top of the task pane.
 
 The task pane is a companion. It has the region list, the progress strip, the deviation legend and
 readout, and the reports. Its **Region Groups…** button opens the mode.
@@ -277,14 +289,16 @@ a wheel-arch lip:
   - **Undo / Redo**.
   - The **active region** dropdown.
   - A **progress strip** while anything runs: task, current step, % bar and elapsed seconds, with
-    **Cancel (Esc)**. Long operations that block SOLIDWORKS also show progress in its status bar.
+    **Cancel (Esc)**. The same progress shows in the SOLIDWORKS status bar and, after half a second, in
+    a small floating window at the bottom of the SOLIDWORKS window, so it is visible even when the task
+    pane is collapsed.
   - The deviation legend, the hover readout and the status line.
 - **Tabs:**
   - **Regions:** paint tools, Add/Remove, brush Ø, region list and selection tools.
   - **Mesh:** load, use bodies, **Unload mesh**, **Position mesh…** and project files.
   - **Fit:** surface type, tolerance, Fit + grow, report and suggestions.
   - **Fillets:** fillet detection, measurement and 3D sketch curves.
-  - **Output:** SOLIDWORKS surfaces, hide/show, accuracy analyzer, IGES.
+  - **Output:** SOLIDWORKS surfaces, reference planes / axes, hide/show, accuracy analyzer, IGES.
 - **Settings…** opens a small window with these settings:
   - Selection behaviour and auto-fill of islands.
   - Clean geometry.
@@ -294,7 +308,7 @@ a wheel-arch lip:
   - Curvature scale.
 - **Esc** cancels the running job: Fit + grow, Fit all, Optimize, curvature analysis, the accuracy
   analyzer's exact pass, or surface creation. A cancelled Fit + grow leaves the region unchanged.
-  If nothing is running, Esc leaves the paint tool.
+  If nothing is running, Esc steps through clear selection, tool off and hiding the colours (see above).
 
 ### Positioning the mesh (Mesh tab → Position mesh…)
 

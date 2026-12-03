@@ -24,6 +24,7 @@ namespace MeshFit.SolidWorks
             (Cmd.UnloadMesh, "Unload Mesh", "Remove the scan from MeshFit"),
             (Cmd.PositionMesh, "Align Scan", "Place the scan relative to the part origin: numeric, mates (planes / axes / points) or automatic"),
             (Cmd.RegionGroups, "Region Groups", "Region Groups mode: Auto Segment the scan into regions, then fix them. ✔ keeps, ✖ undoes"),
+            (Cmd.ClearRegion, "Clear Selection", "Unselect every triangle of the current selection (Esc or Delete; Undo restores it). Press Esc again to hide the colour maps, then the region colours"),
             (Cmd.ToolBrush, "Paint Brush", "Paint inside the circle. Ctrl+click = straight stroke; Ctrl/Shift+wheel = size"),
             (Cmd.ToolSmartFill, "Flood Fill", "Click or drag: fill the smooth area up to creases (and fillets with Stop at fillets)"),
             (Cmd.ToolRectangle, "Rectangle", "Drag a box: select the visible triangles inside it"),
@@ -32,11 +33,11 @@ namespace MeshFit.SolidWorks
             (Cmd.ToolFillet, "Fillet Band", "Click a fillet or blend to select the whole band"),
             (Cmd.ToolPick, "Pick Region", "Click a region to make it active (or add it to the open wizard)"),
             (Cmd.ToggleMode, "Remove", "Pressed: the selection modes unselect instead of select (Shift = temporary)"),
-            (Cmd.ClearRegion, "Clear Selection", "Unselect every triangle of the active region (Delete key)"),
             (Cmd.ShowRegions, "Region List", "Show the region list (rename, recolour, merge, delete)"),
             (Cmd.MeshSketch, "Mesh Sketch", "Section the scan with a plane and fit lines and arcs into a SOLIDWORKS sketch (Auto Sketch)"),
             (Cmd.BoundaryToSketch, "Boundary Curves", "3D sketch of the active region's boundary (trim lines, tangent lines)"),
-            (Cmd.SurfacePrimitives, "Surface Primitives", "Planes, cylinders, cones, spheres and tori from the selected regions"),
+            (Cmd.SurfacePrimitives, "Surface Primitives", "Planes, cylinders, cones, spheres and tori from the selected regions (as surfaces or as reference planes / axes)"),
+            (Cmd.ReferenceGeometry, "Reference Geometry", "Reference planes from flat regions, central axes from cylinders and cones, centre points from spheres: model from the core geometry"),
             (Cmd.ExtrusionWizard, "Extrusion Wizard", "Sketch (lines and arcs) and extruded surface from the selected regions"),
             (Cmd.RevolutionWizard, "Revolution Wizard", "Sketch (lines and arcs) and revolved surface from the selected regions"),
             (Cmd.MeshFitWizard, "Mesh Fit", "B-spline surface for doubly curved regions"),
@@ -44,6 +45,7 @@ namespace MeshFit.SolidWorks
             (Cmd.AnalyzeFillet, "Measure Fillet", "Measure the active region as a constant or variable fillet"),
             (Cmd.ToggleCurvatureMap, "Curvature Map", "Colour the scan by curvature (fillets and feature lines)"),
             (Cmd.ToggleZebra, "Zebra", "Toggle zebra stripes"),
+            (Cmd.ToggleRegionColors, "Region Colors", "Show or hide the region / group colours on the scan (Esc hides them)"),
             (Cmd.HideSurfaces, "Hide Surfaces", "Hide all surfaces created by MeshFit"),
             (Cmd.ShowSurfaces, "Show Surfaces", "Show all surfaces created by MeshFit"),
             (Cmd.ExportIges, "Export IGES", "Write the fitted surfaces to an IGES file"),
@@ -54,14 +56,9 @@ namespace MeshFit.SolidWorks
 
         private static readonly Cmd[] LargeButtons =
         {
-            Cmd.LoadMesh, Cmd.PositionMesh, Cmd.RegionGroups, Cmd.MeshSketch, Cmd.SurfacePrimitives, Cmd.AnalyzeCad,
+            Cmd.LoadMesh, Cmd.PositionMesh, Cmd.RegionGroups, Cmd.ClearRegion, Cmd.MeshSketch, Cmd.SurfacePrimitives, Cmd.ReferenceGeometry, Cmd.AnalyzeCad,
         };
 
-        private static readonly Cmd[] NamedButtons =
-        {
-            Cmd.ToolBrush, Cmd.ToolSmartFill, Cmd.ToolRectangle, Cmd.ToolFreehand, Cmd.FitAndGrow, Cmd.ToolFillet,
-            Cmd.ExtrusionWizard, Cmd.RevolutionWizard, Cmd.MeshFitWizard,
-        };
 
         private void AddRibbon(int cookie)
         {
@@ -104,13 +101,11 @@ namespace MeshFit.SolidWorks
         {
             var box = tab.AddCommandTabBox();
             var ids = which.Select(i => grp.get_CommandID(index[i])).ToArray();
-            // Keep the tab narrow: main steps get large buttons, tools stack three high with their names,
-            // everything else is a small icon (with its tooltip) stacked three high.
+            // Main steps get large buttons with the name below; every other button shows its name beside a small
+            // icon (stacked three high), so no button is an unlabelled icon.
             var text = which.Select(i => (int)(LargeButtons.Contains(RibbonCommands[i].cmd)
                 ? swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow
-                : NamedButtons.Contains(RibbonCommands[i].cmd)
-                    ? swCommandTabButtonTextDisplay_e.swCommandTabButton_TextHorizontal
-                    : swCommandTabButtonTextDisplay_e.swCommandTabButton_NoText)).ToArray();
+                : swCommandTabButtonTextDisplay_e.swCommandTabButton_TextHorizontal)).ToArray();
             box.AddCommands(ids, text);
         }
 
@@ -175,6 +170,7 @@ namespace MeshFit.SolidWorks
                 case Cmd.ToggleCurvatureMap: pressed = s.ShowCurvature; break;
                 case Cmd.ToolOff: pressed = s.Tool == PaintTool.None; break;
                 case Cmd.ToggleMode: pressed = s.RemoveMode; break;
+                case Cmd.ToggleRegionColors: pressed = s.ShowRegions; break;
                 default:
                     var req = TypeOf(c);
                     if (req == null) return 1;
@@ -220,6 +216,9 @@ namespace MeshFit.SolidWorks
         public void OnMenuSaveProject() => Menu(Cmd.SaveProject);
         public void OnMenuOpenProject() => Menu(Cmd.OpenProject);
         public void OnMenuSettings() => Menu(Cmd.Settings);
+        public void OnMenuReferenceGeometry() => Menu(Cmd.ReferenceGeometry);
+        public void OnMenuToggleRegionColors() => Menu(Cmd.ToggleRegionColors);
+        public void OnMenuCreateReference() => Menu(Cmd.CreateReference);
         public int OnRibbonEnableLoadMesh() => RibbonEnable(Cmd.LoadMesh);
         public int OnRibbonEnableUseBodies() => RibbonEnable(Cmd.UseBodies);
         public int OnRibbonEnableUnloadMesh() => RibbonEnable(Cmd.UnloadMesh);
@@ -251,5 +250,7 @@ namespace MeshFit.SolidWorks
         public int OnRibbonEnableSaveProject() => RibbonEnable(Cmd.SaveProject);
         public int OnRibbonEnableOpenProject() => RibbonEnable(Cmd.OpenProject);
         public int OnRibbonEnableSettings() => RibbonEnable(Cmd.Settings);
+        public int OnRibbonEnableReferenceGeometry() => RibbonEnable(Cmd.ReferenceGeometry);
+        public int OnRibbonEnableToggleRegionColors() => RibbonEnable(Cmd.ToggleRegionColors);
     }
 }

@@ -67,6 +67,16 @@ namespace MeshFit.SolidWorks
 
         internal void Do(Cmd c) => _control?.Execute(c);
 
+        /// <summary>True while any MeshFit PropertyManager page is open.</summary>
+        internal bool AnyPageOpen
+        {
+            get
+            {
+                foreach (var p in _pages.Values) if (p.IsOpen) return true;
+                return false;
+            }
+        }
+
         internal TaskPaneControl Control => _control;
 
         /// <summary>The SOLIDWORKS main window: owner for MeshFit windows so they stay in front of it.</summary>

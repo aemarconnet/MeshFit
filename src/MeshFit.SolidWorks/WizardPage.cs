@@ -9,7 +9,10 @@ using Region = MeshFit.Core.Selection.Region;
 
 namespace MeshFit.SolidWorks
 {
-    internal enum WizardKind { Primitives, Extrusion, Revolution, MeshFit }
+    internal enum WizardKind { Primitives, Extrusion, Revolution, MeshFit, Reference }
+
+    /// <summary>What Surface Primitives / Reference Geometry create from a fitted region.</summary>
+    internal enum PrimitiveOutput { Surface, Reference, Both }
 
     /// <summary>
     /// Modeling wizards named after Geomagic Design X's: Surface Primitives, Extrusion Wizard, Revolution Wizard
@@ -26,6 +29,7 @@ namespace MeshFit.SolidWorks
             GOpt = 40, TolLbl, Tol, Clean, ExtLbl, Extend, SnapLbl, Snap, CpuLbl, Cpu, CpvLbl, Cpv, SmoothLbl, Smooth,
             GPlane = 60, PlaneInfo, PlaneAuto, PlaneAutoCheck,
             GRes = 70, Preview, Result, Live,
+            GOut = 80, OutSurface, OutReference, OutBoth,
         }
 
         private static readonly (Id id, FitRequest req, string text)[] Shapes =
@@ -44,6 +48,9 @@ namespace MeshFit.SolidWorks
         private string[] _shownList;
         private int _picked = -1;
         private FitRequest _shape = FitRequest.Auto;
+        private PrimitiveOutput _output;
+        private readonly Dictionary<Id, PropertyManagerPageOption> _outputs = new Dictionary<Id, PropertyManagerPageOption>();
+        private bool IsPrimitives => _kind == WizardKind.Primitives || _kind == WizardKind.Reference;
         private const string StartText = "Tick 'Live preview' to see the fit; it updates when you change regions or options.";
         private string _resultText = StartText;
         private PropertyManagerPageLabel _planeInfo;
@@ -55,14 +62,19 @@ namespace MeshFit.SolidWorks
         private bool _live, _stale;
         private System.Windows.Forms.Timer _timer;
 
-        internal WizardPage(SwAddin addin, WizardKind kind) : base(addin, TitleOf(kind)) { _kind = kind; }
+        internal WizardPage(SwAddin addin, WizardKind kind) : base(addin, TitleOf(kind))
+        {
+            _kind = kind;
+            _output = kind == WizardKind.Reference ? PrimitiveOutput.Reference : PrimitiveOutput.Surface;
+        }
 
         internal static string TitleOf(WizardKind k) =>
             k == WizardKind.Primitives ? "Surface Primitives" : k == WizardKind.Extrusion ? "Extrusion Wizard" :
-            k == WizardKind.Revolution ? "Revolution Wizard" : "Mesh Fit";
+            k == WizardKind.Revolution ? "Revolution Wizard" : k == WizardKind.Reference ? "Reference Geometry" : "Mesh Fit";
 
         private string Guide =>
-            _kind == WizardKind.Primitives ? "Click the regions to turn into planes, cylinders, cones, spheres or tori. Preview fits them; ✔ creates the surfaces." :
+            _kind == WizardKind.Reference ? "Click regions on the scan: a flat region gives a reference plane, a cylinder, cone or torus gives its central axis, a sphere its centre point. Preview fits them; ✔ creates them." :
+            _kind == WizardKind.Primitives ? "Click the regions to turn into planes, cylinders, cones, spheres or tori. Preview fits them; ✔ creates them (as surfaces or as reference planes / axes, see Create as)." :
             _kind == WizardKind.Extrusion ? "Click the side regions of the extruded feature. MeshFit finds the direction and sketches the profile with lines and arcs; ✔ creates the sketch and the extruded surface." :
             _kind == WizardKind.Revolution ? "Click the regions of the revolved feature. MeshFit finds the axis and sketches the profile with lines and arcs; ✔ creates the sketch and the revolved surface." :
             "Click the freeform region(s). Preview fits a B-spline surface; ✔ creates it.";
@@ -76,18 +88,25 @@ namespace MeshFit.SolidWorks
             Button(gs, (int)Id.RemovePicked, "Remove from list", "Remove the region selected in the list");
             Button(gs, (int)Id.ClearAll, "Clear", "Remove every region from the selection");
 
-            if (_kind == WizardKind.Primitives)
+            if (IsPrimitives)
             {
                 var gm = Group((int)Id.GShape, "Shape");
                 foreach (var (id, _, text) in Shapes) _shapes[id] = Option(gm, (int)id, text, text == "Plane" ? "Flat face" : text);
+
+                // Like Mesh2Surface's output choice: native surfaces, or the reference geometry behind them.
+                var gc = Group((int)Id.GOut, "Create as");
+                _outputs[Id.OutSurface] = Option(gc, (int)Id.OutSurface, "Surfaces", "Trimmed surface patches (planar, cylindrical, conical …)");
+                _outputs[Id.OutReference] = Option(gc, (int)Id.OutReference, "Reference geometry (plane / axis)",
+                    "Plane → reference plane; cylinder, cone, torus → central axis; sphere → centre point. Model from the true core geometry.");
+                _outputs[Id.OutBoth] = Option(gc, (int)Id.OutBoth, "Both", "Surfaces and their reference planes / axes");
             }
 
             var go = Group((int)Id.GOpt, "Options");
             _tol = Number(go, (int)Id.TolLbl, (int)Id.Tol, "Tolerance", "Allowed deviation from the scan", swNumberboxUnitType_e.swNumberBox_Length, 1e-6, 0.1, 0.00005);
             if (_kind != WizardKind.MeshFit)
                 _clean = Check(go, (int)Id.Clean, "Clean geometry", "Snap directions to X/Y/Z and other features, coaxial, tangent fillets, round dimensions — within tolerance");
-            if (_kind == WizardKind.Primitives || _kind == WizardKind.MeshFit)
-                _extend = Number(go, (int)Id.ExtLbl, (int)Id.Extend, "Extend past the region (%)", "How far the surface runs past the region's edge",
+            if (IsPrimitives || _kind == WizardKind.MeshFit)
+                _extend = Number(go, (int)Id.ExtLbl, (int)Id.Extend, "Extend past the region (%)", "How far the surface (or the axis) runs past the region's edge",
                     swNumberboxUnitType_e.swNumberBox_UnitlessDouble, 0, 200, 5);
             if (_kind == WizardKind.Extrusion || _kind == WizardKind.Revolution)
                 _snap = Number(go, (int)Id.SnapLbl, (int)Id.Snap, "Snap direction to X/Y/Z within", "Directions and axes this close to a model axis become exactly parallel to it",
@@ -212,6 +231,7 @@ namespace MeshFit.SolidWorks
                 SetValue(_smooth, Math.Round(Math.Log10(Math.Max(1e-14, S.FitOptions.Freeform.Smoothing))));
             }
             foreach (var (id, req, _) in Shapes) if (_shapes.TryGetValue(id, out var o)) SetChecked(o, _shape == req);
+            foreach (var kv in _outputs) SetChecked(kv.Value, OutputOf(kv.Key) == _output);
             SetCaption(_planeInfo, _sketchOn != null ? $"Sketch on '{_sketchOn.Name}' (selected before opening)." :
                 _selectedPlane != null ? $"Automatic. Untick to sketch on '{_selectedPlane.Name}'." :
                 "Automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again.");
@@ -247,8 +267,10 @@ namespace MeshFit.SolidWorks
         {
             var regions = Selected();
             if (regions.Count == 0) { S.Say($"{Title}: no region selected, nothing created."); return null; }
-            var kind = _kind; var req = Request; var on = _kind == WizardKind.Extrusion ? _sketchOn : null;
-            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; }, on);
+            var kind = _kind == WizardKind.Reference ? WizardKind.Primitives : _kind;
+            var req = Request; var on = _kind == WizardKind.Extrusion ? _sketchOn : null;
+            var output = IsPrimitives ? _output : PrimitiveOutput.Surface;
+            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; }, on, output);
         }
 
         protected override void AcceptedWhilePinned()
@@ -265,7 +287,11 @@ namespace MeshFit.SolidWorks
         protected override void OptionChecked(int id)
         {
             foreach (var (sid, req, _) in Shapes) if ((int)sid == id) { _shape = req; Stale(); }
+            if (_outputs.ContainsKey((Id)id)) _output = OutputOf((Id)id);
         }
+
+        private static PrimitiveOutput OutputOf(Id id) =>
+            id == Id.OutReference ? PrimitiveOutput.Reference : id == Id.OutBoth ? PrimitiveOutput.Both : PrimitiveOutput.Surface;
 
         protected override void CheckChanged(int id, bool check)
         {

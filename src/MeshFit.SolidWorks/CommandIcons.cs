@@ -219,6 +219,18 @@ namespace MeshFit.SolidWorks
                             case Cmd.ToggleCurvatureMap: // grey to red band
                                 using (var lg = new LinearGradientBrush(new PointF(2, 0), new PointF(18, 0), Color.Gray, Color.OrangeRed)) g.FillRectangle(lg, 2, 5, 16, 10);
                                 break;
+                            case Cmd.ReferenceGeometry: // reference plane with an axis through it
+                            case Cmd.CreateReference:
+                                using (var plane = new SolidBrush(Color.FromArgb(120, 150, 190, 230)))
+                                    g.FillPolygon(plane, new[] { new PointF(1, 15), new PointF(5, 7), new PointF(19, 7), new PointF(15, 15) });
+                                g.DrawPolygon(pen, new[] { new PointF(1, 15), new PointF(5, 7), new PointF(19, 7), new PointF(15, 15) });
+                                using (var axis = new Pen(Color.FromArgb(200, 40, 40), 1.6f) { DashPattern = new[] { 4f, 1.5f, 1f, 1.5f } })
+                                    g.DrawLine(axis, 10, 1, 10, 19);
+                                break;
+                            case Cmd.ToggleRegionColors: // three colour patches with an eye dot
+                                g.FillRectangle(Brushes.OrangeRed, 2, 3, 7, 7); g.FillRectangle(Brushes.SeaGreen, 11, 3, 7, 7);
+                                g.FillRectangle(Brushes.RoyalBlue, 2, 11, 7, 7); g.DrawEllipse(pen, 11, 12, 7, 5);
+                                break;
                             default:
                                 g.FillEllipse(fill, 4, 4, 12, 12);
                                 break;

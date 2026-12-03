@@ -14,6 +14,7 @@ namespace MeshFit.SolidWorks
         CreateExtrude, CreateRevolve, NextFeature, StepPaint,
         ReverseEngineer, LoadMesh, UseBodies, ExportIges, SaveProject, OpenProject, Settings,
         TypeAuto, TypePlane, TypeCylinder, TypeCone, TypeSphere, TypeTorus, TypeFreeform, FitAll, ShowRegions,
-        RegionGroups, SurfacePrimitives, ExtrusionWizard, RevolutionWizard, MeshFitWizard, MeshSketch, ToolRectangle, ToolFreehand
+        RegionGroups, SurfacePrimitives, ExtrusionWizard, RevolutionWizard, MeshFitWizard, MeshSketch, ToolRectangle, ToolFreehand,
+        ReferenceGeometry, CreateReference, ToggleRegionColors
     }
 }

@@ -129,7 +129,8 @@ namespace MeshFit.SolidWorks
         }
 
         /// <summary>Creates the SOLIDWORKS features for the wizard's regions.</summary>
-        internal void WizardCreate(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done, SwAddin.SketchPlaneChoice sketchOn = null)
+        internal void WizardCreate(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done,
+                                   SwAddin.SketchPlaneChoice sketchOn = null, PrimitiveOutput output = PrimitiveOutput.Surface)
         {
             Guard(() =>
             {
@@ -140,10 +141,31 @@ namespace MeshFit.SolidWorks
                     return;
                 }
                 foreach (var r in regions.Where(r => r.Request != request || r.Fit == null)) { r.Request = request; r.Fit = null; }
-                bool ok2 = CreateSurfaces(regions, autoNext: false);
-                if (ok2) _addin.SetSurfacesHidden(regions.Where(r => r.FeatureName != null), false);
-                done?.Invoke(_status.Text);
+                string text = "";
+                if (output != PrimitiveOutput.Reference)
+                {
+                    bool ok2 = CreateSurfaces(regions, autoNext: false);
+                    if (ok2) _addin.SetSurfacesHidden(regions.Where(r => r.FeatureName != null), false);
+                    text = _status.Text;
+                }
+                if (output != PrimitiveOutput.Surface)
+                {
+                    CreateReference(regions);
+                    text = (text.Length > 0 ? text + "\n" : "") + _status.Text;
+                }
+                done?.Invoke(text);
             });
+        }
+
+        /// <summary>Reference planes / axes / centre points from the regions' fits (fitted first if needed).</summary>
+        internal void CreateReference(List<Region> regions)
+        {
+            regions = regions.Where(r => r.TriangleCount > 0).ToList();
+            if (regions.Count == 0) { SetStatus("No painted region to create reference geometry from."); return; }
+            ApplyFitSettings();
+            foreach (var r in regions.Where(r => r.Fit == null)) S.FitRegion(r);
+            Run(() => _addin.CreateReferenceGeometry(regions, Report), title: "Creating reference geometry");
+            _result.Text = _status.Text;
         }
 
         private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done)

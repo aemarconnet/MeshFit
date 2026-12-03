@@ -161,6 +161,16 @@ namespace MeshFit.SolidWorks
             _cancel.ForeColor = Color.DarkRed;
             header.Controls.Add(Row(_undo, _redo, _activeCombo));
 
+            // Clear Selection: big, red and always in view (also Esc / Delete in the graphics area).
+            var clearSel = Btn("Clear selection  (Esc)", () => Execute(Cmd.ClearRegion),
+                "Unselect every triangle of the current selection (Undo restores it).\nEsc again: selection tool off → hide curvature / accuracy colours → hide region colours.");
+            clearSel.Font = new Font(Font, FontStyle.Bold);
+            clearSel.ForeColor = Color.DarkRed;
+            clearSel.Image = CommandIcons.Render(Cmd.ClearRegion, 16, transparent: true);
+            clearSel.TextImageRelation = TextImageRelation.ImageBeforeText;
+            clearSel.MinimumSize = new Size(W - 12, 26);
+            header.Controls.Add(clearSel);
+
             // Progress strip: task, step, % and elapsed time, with Cancel (Esc). Shown only while working.
             _progressPanel = new FlowLayoutPanel
             {
@@ -409,6 +419,9 @@ namespace MeshFit.SolidWorks
                        Btn("Create all", () => CreateSurfaces(All()), "Create surfaces for every painted region")));
             g4.Add(Row(Btn("Extruded surface (sketch)", () => Execute(Cmd.CreateExtrude), "Sketch the active region's profile with lines and arcs and extrude it"),
                        Btn("Revolved surface (sketch)", () => Execute(Cmd.CreateRevolve), "Sketch the active region's profile with lines and arcs and revolve it")));
+            g4.Add(Row(Btn("Reference plane / axis", () => Execute(Cmd.CreateReference),
+                           "Flat region → reference plane; cylinder or cone → its central axis; sphere → centre point (core geometry to model from)"),
+                       Btn("Reference Geometry…", () => Execute(Cmd.ReferenceGeometry), "Open the Reference Geometry wizard for several regions")));
             g4.Add(Row(Btn("Hide surfaces", () => Execute(Cmd.HideSurfaces), "Hide all surfaces created by MeshFit"),
                        Btn("Show surfaces", () => Execute(Cmd.ShowSurfaces), "Show all surfaces created by MeshFit"),
                        Btn("Export IGES…", ExportIges, "Write all fitted surfaces to an IGES file (mm)")));
@@ -478,6 +491,7 @@ namespace MeshFit.SolidWorks
             Item("Delete", DeleteRegions);
             m.Items.Add(new ToolStripSeparator());
             Item("Create surface", () => CreateSurfaces(Selected()));
+            Item("Create reference plane / axis", () => CreateReference(Selected()));
             Item("Hide surface", () => SetStatus($"Hid {_addin.SetSurfacesHidden(Selected(), true)} surface(s)."));
             Item("Show surface", () => SetStatus($"Showed {_addin.SetSurfacesHidden(Selected(), false)} surface(s)."));
             return m;
@@ -586,7 +600,7 @@ namespace MeshFit.SolidWorks
                         break;
                     case Cmd.GrowRing: if (NeedRegion()) S.Ring(S.ActiveRegion, true); break;
                     case Cmd.ShrinkRing: if (NeedRegion()) S.Ring(S.ActiveRegion, false); break;
-                    case Cmd.ClearRegion: if (NeedRegion()) S.ClearRegion(S.ActiveRegion); break;
+                    case Cmd.ClearRegion: ClearSelection(); break;
                     case Cmd.CleanUp:
                         if (NeedRegion()) SetStatus($"Clean up changed {S.CleanUp(S.ActiveRegion):N0} triangles.");
                         break;
@@ -680,6 +694,9 @@ namespace MeshFit.SolidWorks
                     case Cmd.Fit: FitRegions(Active()); break;
                     case Cmd.FitAndGrow: FitAndGrow(); break;
                     case Cmd.CreateSurface: CreateSurfaces(Active()); break;
+                    case Cmd.ReferenceGeometry: OpenWizard(WizardKind.Reference); break;
+                    case Cmd.CreateReference: if (NeedRegion()) CreateReference(Active()); break;
+                    case Cmd.ToggleRegionColors: _showRegions.Checked = !_showRegions.Checked; break;
                     case Cmd.HideSurfaces: SetStatus($"Hid {_addin.SetSurfacesHidden(S.Regions?.Regions ?? new List<Region>(), true)} surface(s)."); break;
                     case Cmd.ShowSurfaces: SetStatus($"Showed {_addin.SetSurfacesHidden(S.Regions?.Regions ?? new List<Region>(), false)} surface(s)."); break;
                 }
@@ -761,18 +778,82 @@ namespace MeshFit.SolidWorks
             })));
         }
 
-        /// <summary>Esc: cancel the running job; otherwise end a stroke; otherwise leave the paint tool.</summary>
+        /// <summary>Cancel button: cancel the running job; otherwise end a stroke; otherwise leave the paint tool.</summary>
         internal void CancelWork()
         {
-            if (_cts != null)
+            if (CancelRunning()) return;
+            if (S.Tool != PaintTool.None) SetTool(PaintTool.None);
+        }
+
+        /// <summary>Stops whatever is running (job, curvature analysis, stroke). False if nothing was.</summary>
+        private bool CancelRunning()
+        {
+            // The background suggestion is invisible work: stop it silently and let Esc go on to its next step.
+            if (_addin.Suggestions.Running) _addin.Suggestions.Cancel();
+            if (_cts != null) { _cts.Cancel(); SetStatus("Cancelling…"); return true; }
+            if (_addin.CancelCurvature()) { SetStatus("Curvature analysis cancelled."); return true; }
+            if (S.IsStroking) { S.EndStroke(); _addin.Redraw(); return true; }
+            return false;
+        }
+
+        /// <summary>
+        /// Esc, one step per press: cancel what is running → clear the selection → selection tool off → hide the
+        /// colour maps (curvature, accuracy, deviation) → hide the region colours. While a MeshFit PropertyManager
+        /// page is open Esc belongs to SOLIDWORKS (it cancels the page), so only running work is stopped then.
+        /// </summary>
+        internal void OnEscape()
+        {
+            if (CancelRunning() || !S.HasMesh || _addin.AnyPageOpen) return;
+            if (S.Tool != PaintTool.None && S.ActiveRegion?.TriangleCount > 0)
             {
-                _cts.Cancel();
-                SetStatus("Cancelling…");
+                ClearSelection(" Esc again turns the selection tool off.");
+                return;
             }
-            else if (_addin.Suggestions.Running) { _addin.Suggestions.Cancel(); SetStatus("Background suggestion cancelled."); }
-            else if (_addin.CancelCurvature()) SetStatus("Curvature analysis cancelled.");
-            else if (S.IsStroking) { S.EndStroke(); _addin.Redraw(); }
-            else if (S.Tool != PaintTool.None) SetTool(PaintTool.None);
+            if (S.Tool != PaintTool.None)
+            {
+                SetTool(PaintTool.None);
+                SetStatus("Esc: selection tool off." + (AnyColourMap ? " Esc again hides the colour maps." : S.ShowRegions ? " Esc again hides the region colours." : ""));
+                return;
+            }
+            if (AnyColourMap)
+            {
+                _showCurvature.Checked = false;   // the checkboxes update the session and redraw
+                _showCad.Checked = false;
+                _showDeviation.Checked = false;
+                S.ShowCurvature = S.ShowCadDeviation = S.ShowDeviation = false;
+                UpdateLegendVisibility();
+                S.RaiseChanged();
+                SetStatus("Esc: curvature / accuracy colours hidden." + (S.ShowRegions ? " Esc again hides the region colours." : ""));
+                return;
+            }
+            if (S.ShowRegions)
+            {
+                _showRegions.Checked = false;
+                S.ShowRegions = false;
+                S.RaiseChanged();
+                SetStatus("Esc: region colours hidden. 'Region Colors' on the MeshFit tab shows them again.");
+            }
+        }
+
+        private bool AnyColourMap => S.ShowCurvature || S.ShowCadDeviation || S.ShowDeviation;
+
+        /// <summary>Clear Selection: the open wizard's region list, otherwise the active region's triangles (undoable).</summary>
+        private void ClearSelection(string more = "")
+        {
+            if (S.WizardActive && S.WizardRegions.Count > 0)
+            {
+                S.WizardRegions.Clear();
+                S.ClearSketchPreview();
+                S.RaiseChanged();
+                SetStatus("Selection cleared: no region in the wizard." + more);
+                return;
+            }
+            if (!NeedRegion()) return;
+            var r = S.ActiveRegion;
+            int n = r.TriangleCount;
+            S.ClearRegion(r);
+            S.RaiseChanged();
+            SetStatus($"Selection cleared: '{r.Name}' ({n:N0} triangles). Undo restores it." + more);
         }
 
         /// <summary>Shows the progress strip for a task.</summary>
@@ -792,6 +873,30 @@ namespace MeshFit.SolidWorks
             _progressClock.Stop();
             _progressPanel.Visible = false;
             _cancel.Visible = false;
+            _lastBarText = null;
+            try { _popup?.Hide(); } catch (Exception ex) { Guarded.Write("Progress window hide: " + ex.Message); }
+            _addin.StatusBar(_status.Text);
+        }
+
+        private ProgressPopup _popup;
+        private string _lastBarText;
+
+        /// <summary>
+        /// Mirrors the progress outside the task pane, which may be collapsed: the SOLIDWORKS status bar at once,
+        /// and after half a second a small floating window at the bottom of the SOLIDWORKS window.
+        /// </summary>
+        private void ShowProgressOutside(string text)
+        {
+            string bar = $"{_progressStage}  —  {(_progressFraction.HasValue ? $"{_progressFraction.Value:P0}, " : "")}{(int)_progressClock.Elapsed.TotalSeconds} s  (Esc cancels)";
+            if (bar != _lastBarText) { _lastBarText = bar; _addin.StatusBar("working: " + bar); }
+            if (_progressClock.Elapsed.TotalSeconds < 0.5) return;
+            try
+            {
+                if (_popup == null || _popup.IsDisposed) _popup = new ProgressPopup(() => CancelWork());
+                _popup.SetProgress(text, _progressFraction);
+                if (!_popup.Visible) _popup.ShowOver(_addin.MainWindow);
+            }
+            catch (Exception ex) { Guarded.Write("Progress window: " + ex.Message); }
         }
 
         /// <summary>Thread-safe progress report: current step and completed fraction (null = unknown).</summary>
@@ -816,6 +921,7 @@ namespace MeshFit.SolidWorks
                 _progressBar.Value = Math.Max(0, Math.Min(100, (int)(f.Value * 100)));
             }
             else if (_progressBar.Style != ProgressBarStyle.Marquee) _progressBar.Style = ProgressBarStyle.Marquee;
+            ShowProgressOutside(_progressLabel.Text);
         }
 
         private bool _escWasDown;
@@ -827,11 +933,11 @@ namespace MeshFit.SolidWorks
             {
                 if (_progressPanel.Visible) UpdateProgressDisplay();
                 bool down = EscKey.IsDown();
-                if (down && !_escWasDown) CancelWork();
+                if (down && !_escWasDown) OnEscape();
                 _escWasDown = down;
             });
             timer.Start();
-            Disposed += (s, e) => Safe(() => timer.Dispose());
+            Disposed += (s, e) => Safe(() => { timer.Dispose(); _popup?.Dispose(); });
         }
 
         private void SetStatus(string msg)
@@ -1137,6 +1243,13 @@ namespace MeshFit.SolidWorks
             var a = S.ActiveRegion;
             if (_boldFont == null) _boldFont = new Font(Font, FontStyle.Bold);
             m.Items.Add(new ToolStripLabel(a == null ? "No region" : $"{a.Name}  ({a.TriangleCount:N0} triangles)") { Font = _boldFont });
+            // Clear Selection first and in bold: the most used way out of a selection.
+            var clear = Item(m.Items, "Clear selection   (Esc / Delete)", () => Execute(Cmd.ClearRegion), Cmd.ClearRegion, false,
+                "Unselect every triangle of the current selection (Undo restores it). Esc again: tool off, then hide colour maps, then region colours");
+            clear.Font = _boldFont;
+            clear.ForeColor = Color.DarkRed;
+            clear.Enabled = S.WizardActive && S.WizardRegions.Count > 0 || a?.TriangleCount > 0;
+            m.Items.Add(new ToolStripSeparator());
 
             // Paint tools and their settings
             foreach (var (tool, text, cmd) in new[]
@@ -1157,7 +1270,6 @@ namespace MeshFit.SolidWorks
             m.Items.Add(new ToolStripSeparator());
 
             // Selection
-            Item(m.Items, "Clear selection (Delete)", () => Execute(Cmd.ClearRegion), Cmd.ToolOff, false, "Unselect every triangle of the active region (Undo restores it)");
             Item(m.Items, "Undo", () => Execute(Cmd.Undo), Cmd.Undo).Enabled = S.Regions?.CanUndo == true;
             var sel = Item(m.Items, "Selection", null);
             Item(sel.DropDownItems, "Fill islands", () => Execute(Cmd.FillIslands), Cmd.FillIslands);
@@ -1208,8 +1320,11 @@ namespace MeshFit.SolidWorks
             Item(model.DropDownItems, "Revolution Wizard…", () => Execute(Cmd.RevolutionWizard), Cmd.RevolutionWizard);
             Item(model.DropDownItems, "Mesh Fit…", () => Execute(Cmd.MeshFitWizard), Cmd.MeshFitWizard);
             Item(model.DropDownItems, "Mesh Sketch…", () => Execute(Cmd.MeshSketch), Cmd.MeshSketch);
+            Item(model.DropDownItems, "Reference Geometry (planes, axes)…", () => Execute(Cmd.ReferenceGeometry), Cmd.ReferenceGeometry);
             var create = Item(m.Items, "Quick create (active region)", null, Cmd.CreateSurface);
             Item(create.DropDownItems, "Fitted surface", () => Execute(Cmd.CreateSurface), Cmd.CreateSurface);
+            Item(create.DropDownItems, "Reference plane / central axis", () => Execute(Cmd.CreateReference), Cmd.CreateReference, false,
+                "Flat region → reference plane; cylinder or cone → its central axis; sphere → centre point");
             Item(create.DropDownItems, "Sketch + extruded surface", () => Execute(Cmd.CreateExtrude), Cmd.CreateExtrude);
             Item(create.DropDownItems, "Sketch + revolved surface", () => Execute(Cmd.CreateRevolve), Cmd.CreateRevolve);
             Item(m.Items, "Next feature", () => Execute(Cmd.NextFeature), Cmd.NextFeature);

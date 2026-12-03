@@ -198,7 +198,7 @@ namespace MeshFit.SolidWorks
             foreach (var (tool, text, tip) in tools)
             {
                 var b = Toggle(text, tip);
-                b.Click += (s, e) => Safe(() => Guard(() => SetTool(tool)));
+                b.Click += (s, e) => Safe(() => Guard(() => UseTool(tool)));
                 _toolButtons[tool] = b;
                 toolRow.Controls.Add(b);
             }
@@ -238,7 +238,17 @@ namespace MeshFit.SolidWorks
             g1.Add(Row(Btn("Position mesh…", PositionMesh, "Move the mesh relative to the part origin: numeric, mate-like (planes/axes/points) or automatic"),
                        Btn("Zoom to mesh", () => _addin.ZoomToMesh(), "Zoom the view to fit the whole mesh")));
             _showMesh = Check("Mesh", true, v => { S.ShowMesh = v; S.RaiseChanged(); }, "Show the mesh overlay");
-            _showRegions = Check("Paint", true, v => { S.ShowRegions = v; S.RaiseChanged(); }, "Show painted regions");
+            _showRegions = Check("Paint", true, v =>
+            {
+                if (!v && (S.Tool == PaintTool.SmartFill || S.Tool == PaintTool.Brush))
+                {
+                    // Flood Fill and Paint Brush always show the region colours.
+                    BeginInvoke((Action)(() => Safe(() => _showRegions.Checked = true)));
+                    SetStatus("Region colours stay on while Flood Fill or Paint Brush is active.");
+                    return;
+                }
+                S.ShowRegions = v; S.RaiseChanged();
+            }, "Show painted regions (always on while Flood Fill or Paint Brush is active)");
             g1.Add(Row(Lbl("Show:"), _showMesh, _showRegions));
             tMesh.Add(g1.Box);
 
@@ -574,10 +584,10 @@ namespace MeshFit.SolidWorks
             {
                 switch (c)
                 {
-                    case Cmd.ToolBrush: SetTool(PaintTool.Brush); break;
-                    case Cmd.ToolSmartFill: SetTool(PaintTool.SmartFill); break;
-                    case Cmd.ToolFillShell: SetTool(PaintTool.FillConnected); break;
-                    case Cmd.ToolPick: SetTool(PaintTool.PickRegion); break;
+                    case Cmd.ToolBrush: UseTool(PaintTool.Brush); break;
+                    case Cmd.ToolSmartFill: UseTool(PaintTool.SmartFill); break;
+                    case Cmd.ToolFillShell: UseTool(PaintTool.FillConnected); break;
+                    case Cmd.ToolPick: UseTool(PaintTool.PickRegion); break;
                     case Cmd.ToolOff: SetTool(PaintTool.None); break;
                     case Cmd.ModeAdd: S.RemoveMode = false; RefreshAll(); _addin.Redraw(); break;
                     case Cmd.ModeRemove: S.RemoveMode = true; RefreshAll(); _addin.Redraw(); break;
@@ -604,7 +614,7 @@ namespace MeshFit.SolidWorks
                     case Cmd.CleanUp:
                         if (NeedRegion()) SetStatus($"Clean up changed {S.CleanUp(S.ActiveRegion):N0} triangles.");
                         break;
-                    case Cmd.ToolFillet: SetTool(PaintTool.Fillet); break;
+                    case Cmd.ToolFillet: UseTool(PaintTool.Fillet); break;
                     case Cmd.GrowToFillets:
                         if (NeedRegion()) SetStatus($"Added {S.GrowToFillets(S.ActiveRegion):N0} triangles up to the adjacent features.");
                         break;
@@ -654,8 +664,8 @@ namespace MeshFit.SolidWorks
                     case Cmd.RevolutionWizard: OpenWizard(WizardKind.Revolution); break;
                     case Cmd.MeshFitWizard: OpenWizard(WizardKind.MeshFit); break;
                     case Cmd.MeshSketch: if (NeedMesh()) _addin.ShowPage(_addin.MeshSketch); break;
-                    case Cmd.ToolRectangle: SetTool(PaintTool.Rectangle); break;
-                    case Cmd.ToolFreehand: SetTool(PaintTool.Freehand); break;
+                    case Cmd.ToolRectangle: UseTool(PaintTool.Rectangle); break;
+                    case Cmd.ToolFreehand: UseTool(PaintTool.Freehand); break;
                     case Cmd.ShowRegions:
                         _addin.ShowTaskPane();
                         _tabs.SelectedIndex = 0;
@@ -707,10 +717,29 @@ namespace MeshFit.SolidWorks
         {
             if (t != PaintTool.None && !NeedMesh()) t = PaintTool.None;
             S.Tool = t;
-            if (t != PaintTool.None) _addin.AttachToActiveView();
+            if (t != PaintTool.None)
+            {
+                _addin.AttachToActiveView();
+                // Selecting without seeing the regions makes no sense: a selection tool turns the colours on.
+                if (!S.ShowRegions) { S.ShowRegions = true; _showRegions.Checked = true; }
+            }
+            else _addin.CloseSelectionPanel();
             RefreshAll();
             _addin.Redraw();
         }
+
+        /// <summary>A selection tool started by the user (ribbon, menus, task pane): also opens the settings panel.</summary>
+        private void UseTool(PaintTool t)
+        {
+            SetTool(t);
+            if (S.Tool != PaintTool.None) _addin.Post(_addin.ShowSelectionPanel);
+        }
+
+        // Settings the PropertyManager pages change through the task pane's controls (keeps both in step).
+        internal bool StopAtFillets { set => _stopAtFillets.Checked = value; }
+        internal bool ActiveOnly { set => _activeOnly.Checked = value; }
+        internal bool RegionColors { set => _showRegions.Checked = value; }
+        internal bool CurvatureMap { set => _showCurvature.Checked = value; }
 
         // ================================================================== helpers
 
@@ -803,9 +832,14 @@ namespace MeshFit.SolidWorks
         /// </summary>
         internal void OnEscape()
         {
-            if (CancelRunning() || !S.HasMesh || _addin.AnyPageOpen) return;
+            // This key press was already handled when SOLIDWORKS closed the Selection Tools panel with it.
+            if (DateTime.UtcNow < _escHandledUntil) return;
+            if (CancelRunning() || !S.HasMesh || _addin.OtherPageOpen) return;
+            _lastEscStep = DateTime.UtcNow;
+            _lastEscCleared = false;
             if (S.Tool != PaintTool.None && S.ActiveRegion?.TriangleCount > 0)
             {
+                _lastEscCleared = true;
                 ClearSelection(" Esc again turns the selection tool off.");
                 return;
             }
@@ -832,6 +866,33 @@ namespace MeshFit.SolidWorks
                 S.ShowRegions = false;
                 S.RaiseChanged();
                 SetStatus("Esc: region colours hidden. 'Region Colors' on the MeshFit tab shows them again.");
+            }
+        }
+
+        private DateTime _escHandledUntil, _lastEscStep;
+        private bool _lastEscCleared;
+
+        /// <summary>
+        /// SOLIDWORKS closed the Selection Tools panel because Esc was pressed. The key watcher may have handled
+        /// the same press already (or will see it next): do the Esc step exactly once. When that step cleared the
+        /// selection, the panel comes back and the tool stays on; otherwise the tool ends.
+        /// </summary>
+        internal void SelectionPanelEscaped()
+        {
+            var now = DateTime.UtcNow;
+            bool cleared;
+            if ((now - _lastEscStep).TotalSeconds < 0.6) cleared = _lastEscCleared;   // watcher was first
+            else
+            {
+                _escHandledUntil = now.AddSeconds(0.6);                               // watcher must skip this press
+                cleared = S.Tool != PaintTool.None && S.ActiveRegion?.TriangleCount > 0;
+                if (cleared) ClearSelection(" Esc again turns the selection tool off.");
+            }
+            if (cleared) _addin.Post(_addin.ShowSelectionPanel);
+            else
+            {
+                SetTool(PaintTool.None);
+                SetStatus("Esc: selection tool off." + (AnyColourMap ? " Esc again hides the colour maps." : S.ShowRegions ? " Esc again hides the region colours." : ""));
             }
         }
 
@@ -1259,7 +1320,7 @@ namespace MeshFit.SolidWorks
                 (PaintTool.Fillet, "Fillet Band", Cmd.ToolFillet), (PaintTool.FillConnected, "Whole Shell", Cmd.ToolFillShell),
                 (PaintTool.PickRegion, "Pick Region", Cmd.ToolPick),
             })
-                Item(m.Items, text, () => SetTool(tool), cmd, S.Tool == tool);
+                Item(m.Items, text, () => UseTool(tool), cmd, S.Tool == tool);
             Item(m.Items, "Remove (unselect)", () => Execute(Cmd.ToggleMode), Cmd.ToggleMode, S.RemoveMode, "Tools unselect instead of paint (hold Shift for a temporary switch)");
             m.Items.Add(NumberItem("Brush Ø mm", _brushDiameter.Minimum, _brushDiameter.Maximum, 2, (decimal)(S.BrushRadius * 2000),
                 v => { S.BrushRadius = (double)v / 2000; RefreshAll(); _addin.Redraw(); }, "Brush diameter (Ctrl/Shift + wheel in the view)"));
@@ -1432,8 +1493,10 @@ namespace MeshFit.SolidWorks
                 bool ok = false;
                 Run(() =>
                 {
-                    string msg = revolve ? _addin.CreateRevolvedSurface(r, (RevolutionProfile)prof, Report)
-                                         : _addin.CreateExtrudedSurface(r, (ExtrusionProfile)prof, Report, sketchOn);
+                    string msg;
+                    using (_addin.KeepView())
+                        msg = revolve ? _addin.CreateRevolvedSurface(r, (RevolutionProfile)prof, Report)
+                                      : _addin.CreateExtrudedSurface(r, (ExtrusionProfile)prof, Report, sketchOn);
                     _result.Text = msg + Environment.NewLine + "Profile: " + prof.Describe(1000, "mm");
                     ok = r.FeatureName != null;
                     if (ok && regions != null) foreach (var x in regions) { x.FeatureName = r.FeatureName; x.SurfaceHidden = false; }
@@ -1599,7 +1662,7 @@ namespace MeshFit.SolidWorks
                 if (answer == DialogResult.Cancel) return false;
                 replace = answer == DialogResult.Yes;
             }
-            Run(() => _addin.CreateSurfaces(regions, r => replace, Report), title: "Creating surfaces");
+            Run(() => { using (_addin.KeepView()) return _addin.CreateSurfaces(regions, r => replace, Report); }, title: "Creating surfaces");
             bool created = regions.Any(r => r.FeatureName != null);
             if (autoNext && regions.Count == 1 && regions[0] == S.ActiveRegion && regions[0].FeatureName != null) AfterCreate();
             _result.Text = _status.Text;

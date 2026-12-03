@@ -14,6 +14,31 @@ namespace MeshFit.SolidWorks
         internal RegionGroupsPage RegionGroups => GetPage("regions", () => new RegionGroupsPage(this));
         internal WizardPage Wizard(WizardKind kind) => GetPage("wizard" + kind, () => new WizardPage(this, kind));
         internal MeshSketchPage MeshSketch => GetPage("sketch", () => new MeshSketchPage(this));
+        internal SelectionPage SelectionTools => GetPage("selection", () => new SelectionPage(this));
+
+        /// <summary>True while a MeshFit page other than Selection Tools is open (Esc then belongs to that page).</summary>
+        internal bool OtherPageOpen
+        {
+            get
+            {
+                foreach (var kv in _pages) if (kv.Key != "selection" && kv.Value.IsOpen) return true;
+                return false;
+            }
+        }
+
+        internal bool SelectionPanelOpen => _pages.TryGetValue("selection", out var p) && p.IsOpen;
+
+        /// <summary>Opens the Selection Tools panel for a selection tool started outside the other MeshFit pages.</summary>
+        internal void ShowSelectionPanel()
+        {
+            if (Session.Tool == PaintTool.None || AnyPageOpen) return;
+            ShowPage(SelectionTools);
+        }
+
+        internal void CloseSelectionPanel()
+        {
+            if (_pages.TryGetValue("selection", out var p) && p.IsOpen) p.CloseFromCode();
+        }
 
         private T GetPage<T>(string key, Func<T> create) where T : PageBase
         {

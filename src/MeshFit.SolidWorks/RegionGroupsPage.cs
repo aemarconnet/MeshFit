@@ -20,14 +20,14 @@ namespace MeshFit.SolidWorks
     {
         private enum Id
         {
-            GSegment = 1, AngleLbl, Angle, BlendLbl, Blend, MinLbl, MinSize, Classify, AutoSegment, Resegment,
+            GSegment = 1, AngleLbl, Angle, BlendLbl, Blend, MinLbl, MinSize, Classify, AutoSegment, Resegment, AutoRecalc,
             GRegions = 20, List, Summary, NameLbl, Name, MergeLbl, MergeWith, Merge, Clear, New, Delete, Enlarge, Shrink, FillIslands, CleanUp, Extend,
             GSelect = 50, OptFlood, OptBrush, OptRect, OptFree, OptFillet, OptShell, OptPick, Remove, DiaLbl, Diameter, FloodLbl, FloodAngle,
             GDisplay = 80, ShowDeviation, ShowCurvature, ShowPreview, ShowMesh,
         }
 
         private PropertyManagerPageNumberbox _angle, _blend, _minSize, _diameter, _floodAngle;
-        private PropertyManagerPageCheckbox _classify, _remove, _showDev, _showCurv, _showPrev, _showMesh;
+        private PropertyManagerPageCheckbox _classify, _autoRecalc, _remove, _showDev, _showCurv, _showPrev, _showMesh;
         private PropertyManagerPageListbox _list;
         private PropertyManagerPageLabel _summary;
         private PropertyManagerPageTextbox _name;
@@ -39,7 +39,11 @@ namespace MeshFit.SolidWorks
 
         private double _angleDeg = 20;
         private int _minTriangles = 200;
-        private bool _classifyOn = true;
+        // Auto Segment only splits the scan into groups; fitting (classifying) every group is optional.
+        private bool _classifyOn = false;
+        private bool _autoRecalcOn = true, _recalcPending;
+        private DateTime _lastSettingChange;
+        private System.Windows.Forms.Timer _recalcTimer;
         private int _startUndo;
 
         private static readonly (Id id, PaintTool tool, string text, string tip)[] Tools =
@@ -64,9 +68,10 @@ namespace MeshFit.SolidWorks
                 swNumberboxUnitType_e.swNumberBox_Length, 1e-4, 1, 0.001);
             _minSize = Number(gs, (int)Id.MinLbl, (int)Id.MinSize, "Smallest region (triangles)", "Smaller pieces join the neighbouring region",
                 swNumberboxUnitType_e.swNumberBox_UnitlessInteger, 1, 1e6, 10);
-            _classify = Check(gs, (int)Id.Classify, "Classify (fit every region)", "Fit each new region so the list shows plane, cylinder, cone, sphere, torus or freeform");
+            _classify = Check(gs, (int)Id.Classify, "Also fit every group (slower)", "Off: Auto Segment only splits the scan into groups. On: each group is also fitted so the list shows plane, cylinder, cone …");
             Button(gs, (int)Id.AutoSegment, "Auto Segment", "Split the unassigned part of the scan into regions");
-            Button(gs, (int)Id.Resegment, "Resegment all", "Delete every region that has no SOLIDWORKS feature yet and segment again");
+            Button(gs, (int)Id.Resegment, "Recalculate groups", "Segment again with the current settings. Groups that already have a SOLIDWORKS feature are kept; Undo brings the old groups back");
+            _autoRecalc = Check(gs, (int)Id.AutoRecalc, "Recalculate when a setting changes", "After you change the crease angle, fillet radius or smallest region, the groups are recalculated automatically (Undo brings the old ones back)");
 
             var gr = Group((int)Id.GRegions, "Regions");
             _list = List(gr, (int)Id.List, "Every region: ✔ feature created, ○ fitted within tolerance, ⚠ outside tolerance, · not fitted. Click to make it active.", 140);
@@ -108,10 +113,41 @@ namespace MeshFit.SolidWorks
             // Like Design X: entering the mode segments a scan that has no regions yet.
             bool painted = S.Regions != null && S.Regions.Regions.Any(r => r.TriangleCount > 0);
             if (!painted && S.Curvature != null) Addin.Post(RunAutoSegment);
+            _recalcPending = false;
+            _recalcTimer?.Dispose();
+            // Settings changes are collected and the groups recalculated once SOLIDWORKS and MeshFit are idle.
+            _recalcTimer = new System.Windows.Forms.Timer { Interval = 300 };
+            _recalcTimer.Tick += (s, e) => Guarded.Run("Region Groups recalculate", RecalcTick);
+            _recalcTimer.Start();
+        }
+
+        private void RecalcTick()
+        {
+            // Wait until the value has stopped changing (typing, spinning) and nothing else runs.
+            if (!_recalcPending || S.Busy || S.IsStroking || (DateTime.UtcNow - _lastSettingChange).TotalSeconds < 0.8) return;
+            _recalcPending = false;
+            Recalculate();
+        }
+
+        /// <summary>Segments again with the current settings (groups with a SOLIDWORKS feature are kept; undoable).</summary>
+        private void Recalculate()
+        {
+            if (S.Regions == null || !S.Regions.Regions.Any(r => r.TriangleCount > 0)) { RunAutoSegment(); return; }
+            Addin.Control?.AutoSegmentRegions(_angleDeg, S.BlendRadius, _minTriangles, _classifyOn, resegment: true);
+        }
+
+        /// <summary>A segmentation setting changed: recalculate the groups shortly, if that option is on.</summary>
+        private void SettingChanged()
+        {
+            _lastSettingChange = DateTime.UtcNow;
+            if (_autoRecalcOn && S.Regions != null && S.Regions.Regions.Any(r => r.TriangleCount > 0)) _recalcPending = true;
         }
 
         protected override void Closed(bool ok)
         {
+            _recalcPending = false;
+            try { _recalcTimer?.Stop(); _recalcTimer?.Dispose(); } catch { }
+            _recalcTimer = null;
             // Only an explicit ✖ rolls back (Design X's Cancel); Esc or opening another page keeps the regions.
             if (CancelledByUser && S.Regions != null && S.Regions.UndoCount > _startUndo)
             {
@@ -157,6 +193,7 @@ namespace MeshFit.SolidWorks
             SetValue(_blend, S.BlendRadius);
             SetValue(_minSize, _minTriangles);
             SetChecked(_classify, _classifyOn);
+            SetChecked(_autoRecalc, _autoRecalcOn);
             foreach (var (id, tool, _, _) in Tools) if (_tools.TryGetValue(id, out var o)) SetChecked(o, S.Tool == tool);
             SetChecked(_remove, S.RemoveMode);
             SetValue(_diameter, S.BrushRadius * 2);
@@ -175,12 +212,7 @@ namespace MeshFit.SolidWorks
             switch ((Id)id)
             {
                 case Id.AutoSegment: RunAutoSegment(); break;
-                case Id.Resegment:
-                    if (System.Windows.Forms.MessageBox.Show(Addin.MainWindow,
-                            "Delete every region that has no SOLIDWORKS feature yet and segment the scan again?\n(Undo restores them.)",
-                            "Region Groups", System.Windows.Forms.MessageBoxButtons.OKCancel) == System.Windows.Forms.DialogResult.OK)
-                        Addin.Control?.AutoSegmentRegions(_angleDeg, S.BlendRadius, _minTriangles, _classifyOn, resegment: true);
-                    break;
+                case Id.Resegment: _recalcPending = false; Recalculate(); break;
                 case Id.Merge:
                     if (_mergeIndex >= 0 && _mergeIndex < _mergeCandidates.Count && S.ActiveRegion != null)
                         Addin.Control?.MergeInto(S.ActiveRegion, _mergeCandidates[_mergeIndex]);
@@ -207,6 +239,7 @@ namespace MeshFit.SolidWorks
             switch ((Id)id)
             {
                 case Id.Classify: _classifyOn = check; return;
+                case Id.AutoRecalc: _autoRecalcOn = check; return;
                 case Id.Remove: if (S.RemoveMode == check) return; S.RemoveMode = check; break;
                 case Id.ShowDeviation: if (S.ShowDeviation == check) return; S.ShowDeviation = check; break;
                 case Id.ShowCurvature: if (S.ShowCurvature == check) return; S.ShowCurvature = check; break;
@@ -222,9 +255,9 @@ namespace MeshFit.SolidWorks
             if (value <= 0) return;
             switch ((Id)id)
             {
-                case Id.Angle: _angleDeg = value * 180 / Math.PI; break;
-                case Id.Blend: S.BlendRadius = value; break;
-                case Id.MinSize: _minTriangles = Math.Max(1, (int)Math.Round(value)); break;
+                case Id.Angle: _angleDeg = value * 180 / Math.PI; SettingChanged(); break;
+                case Id.Blend: S.BlendRadius = value; SettingChanged(); break;
+                case Id.MinSize: _minTriangles = Math.Max(1, (int)Math.Round(value)); SettingChanged(); break;
                 case Id.Diameter: S.BrushRadius = value / 2; Addin.Redraw(); break;
                 case Id.FloodAngle: S.SmartAngleDeg = value * 180 / Math.PI; break;
             }

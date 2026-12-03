@@ -34,6 +34,21 @@ namespace MeshFit.SolidWorks
         protected bool CancelledByUser => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel;
         internal string Title => _title;
 
+        /// <summary>True when the page was closed with Esc.</summary>
+        protected bool ClosedByEscape => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_UserEscape;
+
+        /// <summary>True when the page was closed by ✔, ✖ or Esc (not because another page or command took over).</summary>
+        protected bool ClosedByUser => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay ||
+                                       _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel || ClosedByEscape;
+
+        /// <summary>Closes the page from MeshFit (never from inside one of its own SOLIDWORKS callbacks).</summary>
+        internal void CloseFromCode()
+        {
+            if (!_open || Page == null) return;
+            var p = Page;
+            Guarded.Run(_title + " close", () => p.Close(true));
+        }
+
         /// <summary>OK, Cancel, Undo/Redo, locked page and pushpin (= Design X's "Lock": OK keeps the command open).</summary>
         protected virtual int Options => (int)(swPropertyManagerPageOptions_e.swPropertyManagerOptions_OkayButton |
                                                swPropertyManagerPageOptions_e.swPropertyManagerOptions_CancelButton |

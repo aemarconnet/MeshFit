@@ -224,7 +224,7 @@ namespace MeshFit.SolidWorks
             // Sketch directly on a selected reference plane at zero offset; otherwise on a new plane.
             var onPlane = Math.Abs(_offsetValue) < 1e-9 ? _planeFeature : null;
             bool rel = _relationsOn; double hv = _hvRad;
-            return () => S.Say(Addin.CreateMeshSketch(res, onPlane, rel, hv));
+            return () => { using (Addin.KeepView()) S.Say(Addin.CreateMeshSketch(res, onPlane, rel, hv)); };
         }
 
         protected override void AcceptedWhilePinned()

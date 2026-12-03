@@ -164,7 +164,7 @@ namespace MeshFit.SolidWorks
             if (regions.Count == 0) { SetStatus("No painted region to create reference geometry from."); return; }
             ApplyFitSettings();
             foreach (var r in regions.Where(r => r.Fit == null)) S.FitRegion(r);
-            Run(() => _addin.CreateReferenceGeometry(regions, Report), title: "Creating reference geometry");
+            Run(() => { using (_addin.KeepView()) return _addin.CreateReferenceGeometry(regions, Report); }, title: "Creating reference geometry");
             _result.Text = _status.Text;
         }
 

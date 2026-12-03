@@ -242,7 +242,7 @@ namespace MeshFit.SolidWorks
                 case Id.AutoRecalc: _autoRecalcOn = check; return;
                 case Id.Remove: if (S.RemoveMode == check) return; S.RemoveMode = check; break;
                 case Id.ShowDeviation: if (S.ShowDeviation == check) return; S.ShowDeviation = check; break;
-                case Id.ShowCurvature: if (S.ShowCurvature == check) return; S.ShowCurvature = check; break;
+                case Id.ShowCurvature: if (S.ShowCurvature == check) return; if (Addin.Control != null) Addin.Control.CurvatureMap = check; break;
                 case Id.ShowPreview: if (S.ShowPreview == check) return; S.ShowPreview = check; break;
                 case Id.ShowMesh: if (S.ShowMesh == check) return; S.ShowMesh = check; break;
                 default: return;

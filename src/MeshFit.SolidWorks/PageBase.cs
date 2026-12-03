@@ -77,6 +77,7 @@ namespace MeshFit.SolidWorks
                 Opened();
                 Refresh();
                 Page.Show2(0);
+                _shownAt = DateTime.UtcNow;
                 Guarded.Step(_title + ": open");
             }
             catch
@@ -93,6 +94,14 @@ namespace MeshFit.SolidWorks
         internal void Refresh()
         {
             if (!_open || Page == null || _controlsFailed) return;
+            // SOLIDWORKS 2026 faulted (access violation in IPropertyManagerPageListbox.Clear) when a list was refilled
+            // within a fraction of a second of the page appearing (Auto Segment on entry, log of 2026-12-03). Changes
+            // in the first moments after Show2 are collected and applied once the page has settled.
+            if (!Building && (DateTime.UtcNow - _shownAt).TotalSeconds < SettleSeconds)
+            {
+                DeferRefresh();
+                return;
+            }
             Updating = true;
             try { RefreshControls(); }
             catch (AccessViolationException ex)
@@ -107,6 +116,24 @@ namespace MeshFit.SolidWorks
         }
 
         private bool _controlsFailed;
+        private DateTime _shownAt = DateTime.MinValue;
+        private const double SettleSeconds = 1.5;
+        private System.Windows.Forms.Timer _settleTimer;
+
+        /// <summary>One refresh once the page has settled (UI-thread timer; never re-entered from SOLIDWORKS).</summary>
+        private void DeferRefresh()
+        {
+            if (_settleTimer != null) return;
+            int wait = Math.Max(50, (int)((SettleSeconds - (DateTime.UtcNow - _shownAt).TotalSeconds) * 1000) + 50);
+            _settleTimer = new System.Windows.Forms.Timer { Interval = wait };
+            _settleTimer.Tick += (s, e) => Guarded.Run(_title + " settled refresh", () =>
+            {
+                try { _settleTimer?.Stop(); _settleTimer?.Dispose(); } catch { }
+                _settleTimer = null;
+                Refresh();
+            });
+            _settleTimer.Start();
+        }
 
         protected abstract void Build();
         protected abstract void RefreshControls();

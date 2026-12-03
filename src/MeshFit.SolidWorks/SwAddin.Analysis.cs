@@ -189,7 +189,18 @@ namespace MeshFit.SolidWorks
             var view = doc.ActiveView as ModelView ?? throw new InvalidOperationException("No active view.");
             view.DisplayZebraStripes = !view.DisplayZebraStripes;
             doc.GraphicsRedraw2();
+            Session.ZebraOn = view.DisplayZebraStripes;
             return view.DisplayZebraStripes;
+        }
+
+        /// <summary>Turns SOLIDWORKS zebra stripes on or off in the active view.</summary>
+        internal void SetZebra(bool on)
+        {
+            var doc = _app.ActiveDoc as IModelDoc2 ?? throw new InvalidOperationException("No active document.");
+            var view = doc.ActiveView as ModelView ?? throw new InvalidOperationException("No active view.");
+            if (view.DisplayZebraStripes != on) view.DisplayZebraStripes = on;
+            Session.ZebraOn = on;
+            doc.GraphicsRedraw2();
         }
 
         internal void ToggleSwCurvature()

@@ -225,8 +225,10 @@ namespace MeshFit.SolidWorks
 
             // Whole mesh in neutral grey, shaded by a fixed head light on the normal so it reads as 3D.
             // The mesh layer (grey, or the curvature map) only changes with the mesh or the display mode.
-            var key = (m, _s.ShowCurvature ? _s.Curvature : null, _s.ShowCurvature ? _s.BlendRadius : 0,
-                       CadView ? _s.CadResult : null, CadView ? _s.FitOptions.Tolerance : 0);
+            _s.CurvatureRange(out double kLo, out double kHi);
+            _s.CadRange(out double dLo, out double dHi);
+            var key = (m, _s.ShowCurvature ? _s.Curvature : null, _s.ShowCurvature ? kLo : 0, _s.ShowCurvature ? kHi : 0,
+                       CadView ? _s.CadResult : null, CadView ? dLo : 0, CadView ? dHi : 0);
             if ((_s.ShowMesh || _s.ShowCurvature || CadView) && !Equals(_meshBuiltFor, key))
             {
                 _meshBuiltFor = key;
@@ -245,19 +247,24 @@ namespace MeshFit.SolidWorks
                         for (int k2 = 0; k2 < 3; k2++)
                         {
                             float d = _s.CadResult.Deviation[m.V(t, k2)];
-                            if (float.IsNaN(d)) { byte gr = (byte)(150 * shade); PutColor(_meshC, t * 3 + k2, gr, gr, gr, 255); continue; }
-                            DeviationColor(d / _s.FitOptions.Tolerance, out byte cr, out byte cg, out byte cb);
+                            // Not modelled, or outside the legend range (ISO clipping): shaded grey.
+                            if (!ColorScale.Clip(d, dLo, dHi, out byte cr, out byte cg, out byte cb))
+                            {
+                                byte gr = (byte)(170 * shade); PutColor(_meshC, t * 3 + k2, gr, gr, gr, 255); continue;
+                            }
                             PutColor(_meshC, t * 3 + k2, cr, cg, cb, 255);
                         }
                         continue;
                     }
                     if (curv != null)
                     {
-                        // 0 → grey, 1/blend radius → orange, ≥ 2/blend radius → red.
-                        double k = Math.Min(1, curv.KMax[t] * _s.BlendRadius / 2);
-                        r = (byte)(255 * shade * (0.6 + 0.4 * k));
-                        g = (byte)(255 * shade * (0.6 - 0.35 * k));
-                        b = (byte)(255 * shade * (0.6 - 0.6 * k));
+                        // Colour scale across the legend range; outside it (ISO clipping) shaded grey.
+                        if (ColorScale.Clip(curv.KMax[t], kLo, kHi, out r, out g, out b))
+                        {
+                            double sh = 0.55 + 0.45 * shade;
+                            r = (byte)(r * sh); g = (byte)(g * sh); b = (byte)(b * sh);
+                        }
+                        else r = g = b = (byte)(255 * shade);
                     }
                     else r = g = b = (byte)(255 * shade);
                     for (int k2 = 0; k2 < 3; k2++) PutColor(_meshC, t * 3 + k2, r, g, b, 255);
@@ -271,7 +278,9 @@ namespace MeshFit.SolidWorks
             bool devMap = _s.ShowDeviation;
             double tol = _s.FitOptions.Tolerance;
             int count = 0;
-            if (_s.ShowRegions && !CadView) for (int t = 0; t < nt; t++) if (set.OwnerOf(t) != RegionSet.None) count++;
+            // In the accuracy view the region colours show only while selecting (the selection must stay visible).
+            bool paintOn = _s.ShowRegions && (!CadView || _s.Tool != PaintTool.None);
+            if (paintOn) for (int t = 0; t < nt; t++) if (set.OwnerOf(t) != RegionSet.None) count++;
             // Reuse the buffers: on a multi-million-triangle scan they are hundreds of MB, and reallocating them on
             // every change floods the large-object heap.
             if (_paintV.Length < count * 9)
@@ -285,7 +294,7 @@ namespace MeshFit.SolidWorks
             for (int t = 0; t < nt && i < count; t++)
             {
                 int o = set.OwnerOf(t);
-                if (!_s.ShowRegions || CadView || o == RegionSet.None || !regionById.TryGetValue(o, out var reg)) continue;
+                if (!paintOn || o == RegionSet.None || !regionById.TryGetValue(o, out var reg)) continue;
                 PutTri(_paintV, i, m.P(t, 0), m.P(t, 1), m.P(t, 2));
                 for (int k = 0; k < 3; k++)
                 {

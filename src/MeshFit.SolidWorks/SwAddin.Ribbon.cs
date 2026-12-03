@@ -152,9 +152,10 @@ namespace MeshFit.SolidWorks
                 case Cmd.OpenProject:
                 case Cmd.Settings:
                 case Cmd.RegionGroups:
-                case Cmd.ToggleZebra:
                 case Cmd.ShowRegions:
                     return 1;
+                case Cmd.ToggleZebra:
+                    return s.ZebraOn ? 3 : 1;
             }
             if (!s.HasMesh) return 0;
             bool pressed;

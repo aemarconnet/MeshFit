@@ -56,6 +56,33 @@ namespace MeshFit.SolidWorks
         /// <summary>Result of the last CAD-vs-scan comparison (per scan vertex).</summary>
         public MeshFit.Core.Analysis.CadComparison CadResult { get; set; }
         public bool ShowCadDeviation { get; set; }
+
+        // ---- colour-map ranges (legend handles). NaN = default. Values outside the range are clipped (grey).
+        /// <summary>Curvature-map range in 1/m (default 0 … 2 / fillet radius).</summary>
+        public double CurvatureLo { get; set; } = double.NaN;
+        public double CurvatureHi { get; set; } = double.NaN;
+        /// <summary>Accuracy-analyzer range in m (default ± tolerance).</summary>
+        public double CadLo { get; set; } = double.NaN;
+        public double CadHi { get; set; } = double.NaN;
+
+        public void CurvatureRange(out double lo, out double hi)
+        {
+            // Default: flat and gently curved areas grey (clipped), fillets and feature lines in colour.
+            lo = double.IsNaN(CurvatureLo) ? 0.2 / Math.Max(1e-6, BlendRadius) : CurvatureLo;
+            hi = double.IsNaN(CurvatureHi) ? 2 / Math.Max(1e-6, BlendRadius) : CurvatureHi;
+            if (hi <= lo) hi = lo + 1e-9;
+        }
+
+        public void CadRange(out double lo, out double hi)
+        {
+            double tol = FitOptions.Tolerance;
+            lo = double.IsNaN(CadLo) ? -tol : CadLo;
+            hi = double.IsNaN(CadHi) ? tol : CadHi;
+            if (hi <= lo) hi = lo + 1e-12;
+        }
+
+        /// <summary>SOLIDWORKS zebra stripes are on (tracked so the colour modes can stay exclusive).</summary>
+        public bool ZebraOn { get; set; }
         /// <summary>CAD deviation at the cursor (m), when the accuracy view is on.</summary>
         public double? HoverCadDeviation { get; private set; }
         private bool UseFeatures => StopAtFillets && Curvature != null;

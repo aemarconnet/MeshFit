@@ -240,6 +240,7 @@ namespace MeshFit.SolidWorks
             _showMesh = Check("Mesh", true, v => { S.ShowMesh = v; S.RaiseChanged(); }, "Show the mesh overlay");
             _showRegions = Check("Paint", true, v =>
             {
+                if (_modeSwitching) { S.ShowRegions = v; return; }
                 if (!v && (S.Tool == PaintTool.SmartFill || S.Tool == PaintTool.Brush))
                 {
                     // Flood Fill and Paint Brush always show the region colours.
@@ -247,7 +248,8 @@ namespace MeshFit.SolidWorks
                     SetStatus("Region colours stay on while Flood Fill or Paint Brush is active.");
                     return;
                 }
-                S.ShowRegions = v; S.RaiseChanged();
+                if (_modeSwitching) return;
+                if (v) SetColorMode(ColorMode.Regions); else { S.ShowRegions = false; S.RaiseChanged(); }
             }, "Show painted regions (always on while Flood Fill or Paint Brush is active)");
             g1.Add(Row(Lbl("Show:"), _showMesh, _showRegions));
             tMesh.Add(g1.Box);
@@ -401,8 +403,11 @@ namespace MeshFit.SolidWorks
             gf.Add(Row(_stopAtFillets, Lbl("up to R mm"), _blendRadius));
             gf.Add(Row(Btn("Grow to fillets", () => Execute(Cmd.GrowToFillets), "Grow the active region over unpainted triangles until it reaches adjacent fillets or sharp edges"),
                        Btn("Trim fillets", () => Execute(Cmd.TrimFillets), "Remove the part of the active region that runs into adjacent fillets (tangent run-out)")));
-            _showCurvature = Check("Curvature map", false, v => { S.ShowCurvature = v; S.RaiseChanged(); },
-                "Colour the mesh by curvature: grey = flat, orange/red = fillets and feature lines");
+            _showCurvature = Check("Curvature map", false, v =>
+            {
+                if (_modeSwitching) { S.ShowCurvature = v; return; }
+                if (v) SetColorMode(ColorMode.Curvature); else { S.ShowCurvature = false; UpdateLegendWindow(); S.RaiseChanged(); }
+            }, "Colour the mesh by curvature (legend with range handles on the right; outside the range = grey)");
             gf.Add(_showCurvature);
             tFil.Add(gf.Box);
 
@@ -442,8 +447,11 @@ namespace MeshFit.SolidWorks
             ga.Add(Row(Btn("Analyze bodies", () => Execute(Cmd.AnalyzeCad),
                            "Compare every visible surface/solid body in the part with the scan; the scan is coloured by deviation (Esc stops the exact refinement)"),
                        Lbl("ignore > mm"), _cadMaxDist));
-            _showCad = Check("Show CAD deviation", false, v => { S.ShowCadDeviation = v; UpdateLegendVisibility(); S.RaiseChanged(); },
-                "Colour the scan by its distance to the CAD bodies (blue below, red above, magenta out of tolerance, grey not modelled)");
+            _showCad = Check("Show CAD deviation", false, v =>
+            {
+                if (_modeSwitching) { S.ShowCadDeviation = v; return; }
+                if (v) SetColorMode(ColorMode.Accuracy); else { S.ShowCadDeviation = false; UpdateLegendVisibility(); UpdateLegendWindow(); S.RaiseChanged(); }
+            }, "Colour the scan by its distance to the CAD bodies (legend with range handles on the right; outside the range or not modelled = grey)");
             ga.Add(Row(_showCad,
                        Btn("Zebra", () => Execute(Cmd.ToggleZebra), "Toggle SOLIDWORKS zebra stripes to judge surface continuity"),
                        Btn("Curvature", () => _addin.ToggleSwCurvature(), "Toggle SOLIDWORKS curvature display on the bodies")));
@@ -629,7 +637,21 @@ namespace MeshFit.SolidWorks
                         var fa = S.AnalyzeFillet(S.ActiveRegion);
                         _analysisText.Text = $"{S.ActiveRegion.Name}:{Environment.NewLine}{fa.Report(1000, "mm")}";
                         _filletSketch.Enabled = fa.Stations.Count >= 2;
-                        SetStatus(fa.IsConstant ? $"Constant fillet R {fa.MeanRadius * 1000:0.##} mm." : $"Variable fillet R {fa.MinRadius * 1000:0.##} → {fa.MaxRadius * 1000:0.##} mm.");
+                        string headline = fa.IsConstant ? $"Constant fillet R {fa.MeanRadius * 1000:0.##} mm." : $"Variable fillet R {fa.MinRadius * 1000:0.##} → {fa.MaxRadius * 1000:0.##} mm.";
+                        SetStatus(headline);
+                        Guarded.Step("Measure Fillet: " + headline);
+                        // The report used to land only in the (often hidden) Fillets tab: show it where it is seen.
+                        var filletTab = _tabs.TabPages.Cast<TabPage>().FirstOrDefault(p => p.Text == "Fillets");
+                        if (filletTab != null) _tabs.SelectedTab = filletTab;
+                        string report = fa.Report(1000, "mm");
+                        if (report.Length > 1500) report = report.Substring(0, 1500) + "\n…";
+                        bool offer = fa.Stations.Count >= 2;
+                        var answer = MessageBox.Show(_addin.MainWindow,
+                            $"{S.ActiveRegion.Name}: {headline}\n\n{report}" +
+                            (offer ? "\n\nCreate a 3D sketch with the fillet's spine and its two tangent lines?" :
+                                     "\n\nToo few cross-sections for curves: select the fillet band with the Fillet Band tool first."),
+                            "MeshFit – Measure Fillet", offer ? MessageBoxButtons.YesNo : MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        if (offer && answer == DialogResult.Yes) Execute(Cmd.FilletToSketch);
                         break;
                     case Cmd.FilletToSketch:
                         SetStatus("Created " + _addin.FilletToSketch(S.LastFilletRegion, S.LastFillet));
@@ -687,7 +709,10 @@ namespace MeshFit.SolidWorks
                     case Cmd.CreateExtrude: CreateSketched(revolve: false); break;
                     case Cmd.CreateRevolve: CreateSketched(revolve: true); break;
                     case Cmd.PositionMesh: PositionMesh(); break;
-                    case Cmd.ToggleZebra: SetStatus(_addin.ToggleZebra() ? "Zebra stripes on." : "Zebra stripes off."); break;
+                    case Cmd.ToggleZebra:
+                        if (S.ZebraOn) { _addin.SetZebra(false); SetStatus("Zebra stripes off."); }
+                        else { SetColorMode(ColorMode.Zebra); SetStatus("Zebra stripes on (MeshFit colours off)."); }
+                        break;
                     case Cmd.ToggleCurvatureMap: _showCurvature.Checked = !_showCurvature.Checked; break;
                     case Cmd.BrushBigger: S.BrushRadius *= 1.25; RefreshAll(); _addin.Redraw(); break;
                     case Cmd.BrushSmaller: S.BrushRadius /= 1.25; RefreshAll(); _addin.Redraw(); break;
@@ -721,9 +746,14 @@ namespace MeshFit.SolidWorks
             {
                 _addin.AttachToActiveView();
                 // Selecting without seeing the regions makes no sense: a selection tool turns the colours on.
-                if (!S.ShowRegions) { S.ShowRegions = true; _showRegions.Checked = true; }
+                if (!S.ShowRegions) Quiet(() => { S.ShowRegions = true; _showRegions.Checked = true; });
             }
-            else _addin.CloseSelectionPanel();
+            else
+            {
+                _addin.CloseSelectionPanel();
+                // Region colours only stayed on for selecting: with another colour mode active they go again.
+                if (S.ShowCurvature || S.ShowCadDeviation || S.ZebraOn) Quiet(() => { S.ShowRegions = false; _showRegions.Checked = false; });
+            }
             RefreshAll();
             _addin.Redraw();
         }
@@ -855,6 +885,8 @@ namespace MeshFit.SolidWorks
                 _showCad.Checked = false;
                 _showDeviation.Checked = false;
                 S.ShowCurvature = S.ShowCadDeviation = S.ShowDeviation = false;
+                if (S.ZebraOn) { try { _addin.SetZebra(false); } catch { } }
+                UpdateLegendWindow();
                 UpdateLegendVisibility();
                 S.RaiseChanged();
                 SetStatus("Esc: curvature / accuracy colours hidden." + (S.ShowRegions ? " Esc again hides the region colours." : ""));
@@ -896,7 +928,7 @@ namespace MeshFit.SolidWorks
             }
         }
 
-        private bool AnyColourMap => S.ShowCurvature || S.ShowCadDeviation || S.ShowDeviation;
+        private bool AnyColourMap => S.ShowCurvature || S.ShowCadDeviation || S.ShowDeviation || S.ZebraOn;
 
         /// <summary>Clear Selection: the open wizard's region list, otherwise the active region's triangles (undoable).</summary>
         private void ClearSelection(string more = "")
@@ -998,7 +1030,7 @@ namespace MeshFit.SolidWorks
                 _escWasDown = down;
             });
             timer.Start();
-            Disposed += (s, e) => Safe(() => { timer.Dispose(); _popup?.Dispose(); });
+            Disposed += (s, e) => Safe(() => { timer.Dispose(); _popup?.Dispose(); _legendWindow?.Dispose(); });
         }
 
         private void SetStatus(string msg)
@@ -1066,6 +1098,7 @@ namespace MeshFit.SolidWorks
             try
             {
                 _guide.Text = S.NextStep();
+                UpdateLegendWindow();   // appears once the curvature analysis or the accuracy analyzer is ready
                 var a = S.ActiveRegion;
                 var comboItems = S.Regions?.Regions.ToList() ?? new List<Region>();
                 if (!comboItems.SequenceEqual(_activeCombo.Items.Cast<Region>()))
@@ -1138,6 +1171,112 @@ namespace MeshFit.SolidWorks
         }
 
         private static decimal Clamp(decimal v, NumericUpDown n) => Math.Max(n.Minimum, Math.Min(n.Maximum, Math.Round(v, n.DecimalPlaces)));
+
+        // ================================================================== colour modes
+
+        internal enum ColorMode { Regions, Curvature, Accuracy, Zebra }
+        private bool _modeSwitching;
+
+        /// <summary>Changes display checkboxes without their handlers switching the colour mode.</summary>
+        private void Quiet(Action a)
+        {
+            bool was = _modeSwitching;
+            _modeSwitching = true;
+            try { a(); } finally { _modeSwitching = was; }
+        }
+
+        /// <summary>
+        /// Region colours, curvature map, zebra stripes and accuracy analyzer are exclusive: turning one on turns
+        /// the others off. While a selection tool is active the region colours stay on, so the selection shows.
+        /// </summary>
+        internal void SetColorMode(ColorMode mode)
+        {
+            bool painting = S.Tool != PaintTool.None;
+            Quiet(() =>
+            {
+                S.ShowCurvature = _showCurvature.Checked = mode == ColorMode.Curvature;
+                S.ShowCadDeviation = _showCad.Checked = mode == ColorMode.Accuracy;
+                S.ShowRegions = _showRegions.Checked = mode == ColorMode.Regions || painting;
+                if (mode != ColorMode.Regions) S.ShowDeviation = _showDeviation.Checked = false;
+            });
+            if (S.ZebraOn != (mode == ColorMode.Zebra))
+            {
+                try { _addin.SetZebra(mode == ColorMode.Zebra); }
+                catch (Exception ex) { SetStatus("Zebra: " + ex.Message); }
+            }
+            if (mode == ColorMode.Curvature && S.Curvature == null) SetStatus("The curvature analysis is still running; the map appears when it is ready.");
+            if (mode == ColorMode.Accuracy && S.CadResult == null) SetStatus("Run the Accuracy Analyzer first (MeshFit tab → Accuracy Analyzer).");
+            UpdateLegendVisibility();
+            UpdateLegendWindow();
+            S.RaiseChanged();
+        }
+
+        private ColorLegendWindow _legendWindow;
+        private object _rangeSource;
+        private double _rangeMin, _rangeMax;
+
+        /// <summary>Shows the legend bar for the curvature map or the accuracy analyzer, or hides it.</summary>
+        private void UpdateLegendWindow()
+        {
+            try
+            {
+                ColorLegendWindow.Kind kind;
+                object source;
+                if (S.ShowCurvature && S.Curvature != null) { kind = ColorLegendWindow.Kind.Curvature; source = S.Curvature; }
+                else if (S.ShowCadDeviation && S.CadResult != null) { kind = ColorLegendWindow.Kind.Deviation; source = S.CadResult; }
+                else { if (_legendWindow != null && _legendWindow.Visible) _legendWindow.Hide(); return; }
+
+                double lo, hi;
+                if (kind == ColorLegendWindow.Kind.Curvature) S.CurvatureRange(out lo, out hi); else S.CadRange(out lo, out hi);
+                if (!ReferenceEquals(source, _rangeSource))
+                {
+                    // Full scale of the bar: the data (99th percentile) and the default range, whichever is wider.
+                    _rangeSource = source;
+                    if (kind == ColorLegendWindow.Kind.Curvature)
+                    {
+                        _rangeMin = 0;
+                        _rangeMax = Math.Max(2 * hi, Percentile(S.Curvature.KMax, 0.99, abs: false));
+                    }
+                    else
+                    {
+                        double m = Math.Max(3 * S.FitOptions.Tolerance, Percentile(S.CadResult.Deviation, 0.99, abs: true));
+                        _rangeMin = -m; _rangeMax = m;
+                    }
+                }
+                double min = Math.Min(_rangeMin, lo), max = Math.Max(_rangeMax, hi);
+                if (_legendWindow == null || _legendWindow.IsDisposed) _legendWindow = new ColorLegendWindow();
+                bool curv = kind == ColorLegendWindow.Kind.Curvature;
+                _legendWindow.ShowLegend(_addin.MainWindow, kind, min, max, lo, hi,
+                    (a, b) => Safe(() =>
+                    {
+                        if (curv) { S.CurvatureLo = a; S.CurvatureHi = b; } else { S.CadLo = a; S.CadHi = b; }
+                        S.RaiseChanged();
+                    }),
+                    () => Safe(() =>
+                    {
+                        if (curv) S.CurvatureLo = S.CurvatureHi = double.NaN; else S.CadLo = S.CadHi = double.NaN;
+                        S.RaiseChanged();
+                        UpdateLegendWindow();
+                    }));
+            }
+            catch (Exception ex) { Guarded.Write("Legend window: " + ex.Message); }
+        }
+
+        private static double Percentile(float[] values, double p, bool abs)
+        {
+            if (values == null || values.Length == 0) return 0;
+            int n = Math.Min(20000, values.Length);
+            var sample = new List<double>(n);
+            double step = (double)values.Length / n;
+            for (int i = 0; i < n; i++)
+            {
+                float v = values[(int)(i * step)];
+                if (!float.IsNaN(v) && !float.IsInfinity(v)) sample.Add(abs ? Math.Abs(v) : v);
+            }
+            if (sample.Count == 0) return 0;
+            sample.Sort();
+            return sample[Math.Min(sample.Count - 1, (int)(p * sample.Count))];
+        }
 
         private void UpdateLegendVisibility()
         {

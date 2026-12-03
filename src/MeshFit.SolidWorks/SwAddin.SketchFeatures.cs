@@ -27,6 +27,19 @@ namespace MeshFit.SolidWorks
             public string Name;
         }
 
+        /// <summary>
+        /// How far the profile moves along the extrusion direction to lie on the chosen plane; null when the plane is
+        /// not square to the extrusion (within 0.5°) or none was chosen.
+        /// </summary>
+        internal static Vec3? ShiftOnto(ExtrusionProfile p, SketchPlaneChoice on)
+        {
+            if (on == null) return null;
+            Vec3 dir = p.Plane.ZAxis;
+            double dn = dir.Dot(on.Frame.ZAxis);
+            if (Math.Abs(dn) < Math.Cos(0.5 * Math.PI / 180)) return null;
+            return dir * ((on.Frame.Origin - p.Plane.Origin).Dot(on.Frame.ZAxis) / dn);
+        }
+
         internal string CreateExtrudedSurface(Region r, ExtrusionProfile p, Action<string, double?> progress = null, SketchPlaneChoice on = null)
         {
             var doc = RequirePartDoc();
@@ -40,8 +53,7 @@ namespace MeshFit.SolidWorks
                 if (cos < Math.Cos(0.5 * Math.PI / 180))
                     throw new InvalidOperationException($"'{on.Name}' is {Math.Acos(Math.Min(1, cos)) * 180 / Math.PI:0.#}° from square to the extrusion direction. " +
                                                         "Choose a plane perpendicular to it, or leave the sketch plane empty for an automatic one.");
-                double t = (on.Frame.Origin - p.Plane.Origin).Dot(on.Frame.ZAxis) / dir.Dot(on.Frame.ZAxis);
-                shift = dir * t;
+                shift = ShiftOnto(p, on) ?? Vec3.Zero;
                 selectBase = () => SelectEntity(on.Entity);
                 progress?.Invoke($"Sketching on '{on.Name}'", 0.2);
             }
@@ -239,21 +251,42 @@ namespace MeshFit.SolidWorks
             sm.DisplayWhenAdded = false;
             try
             {
+                Guarded.Step($"Sketching the profile: {p.Segments.Count} segment(s)");
+                var made = new List<(SketchSegment seg, ProfileSegment src, Vec3 end)>();
                 foreach (var s in p.Segments)
                 {
                     var a = toSketch(p.To3D(s.X0, s.Y0));
                     var b = toSketch(p.To3D(s.X1, s.Y1));
-                    if (!s.IsArc) { sm.CreateLine(a.X, a.Y, 0, b.X, b.Y, 0); continue; }
-                    var c = toSketch(p.To3D(s.Cx, s.Cy));
-                    // Direction in sketch coordinates (the sketch may be mirrored relative to the profile frame).
-                    double s0 = Math.Atan2(s.Y0 - s.Cy, s.X0 - s.Cx), s1 = Math.Atan2(s.Y1 - s.Cy, s.X1 - s.Cx);
-                    double sweep = s.CounterClockwise ? s1 - s0 : s0 - s1;
-                    while (sweep <= 0) sweep += 2 * Math.PI;
-                    double mid = s0 + (s.CounterClockwise ? 1 : -1) * sweep / 2;
-                    var m = toSketch(p.To3D(s.Cx + s.Radius * Math.Cos(mid), s.Cy + s.Radius * Math.Sin(mid)));
-                    double cross = (a.X - c.X) * (m.Y - c.Y) - (a.Y - c.Y) * (m.X - c.X);
-                    sm.CreateArc(c.X, c.Y, 0, a.X, a.Y, 0, b.X, b.Y, 0, (short)(cross > 0 ? 1 : -1));
+                    SketchSegment seg;
+                    if (!s.IsArc) seg = sm.CreateLine(a.X, a.Y, 0, b.X, b.Y, 0);
+                    else
+                    {
+                        var c = toSketch(p.To3D(s.Cx, s.Cy));
+                        // Direction in sketch coordinates (the sketch may be mirrored relative to the profile frame).
+                        double s0 = Math.Atan2(s.Y0 - s.Cy, s.X0 - s.Cx), s1 = Math.Atan2(s.Y1 - s.Cy, s.X1 - s.Cx);
+                        double sweep = s.CounterClockwise ? s1 - s0 : s0 - s1;
+                        while (sweep <= 0) sweep += 2 * Math.PI;
+                        double mid = s0 + (s.CounterClockwise ? 1 : -1) * sweep / 2;
+                        var m = toSketch(p.To3D(s.Cx + s.Radius * Math.Cos(mid), s.Cy + s.Radius * Math.Sin(mid)));
+                        double cross = (a.X - c.X) * (m.Y - c.Y) - (a.Y - c.Y) * (m.X - c.X);
+                        seg = sm.CreateArc(c.X, c.Y, 0, a.X, a.Y, 0, b.X, b.Y, 0, (short)(cross > 0 ? 1 : -1));
+                    }
+                    if (seg == null) Guarded.Step($"SOLIDWORKS did not create {(s.IsArc ? "an arc" : "a line")} of the profile");
+                    made.Add((seg, s, b));
                 }
+
+                // One connected chain: coincident end points, tangent where the profile is tangent.
+                int merged = 0, tangent = 0, joints = p.Closed ? made.Count : made.Count - 1;
+                for (int i = 0; i < joints && made.Count > 1; i++)
+                {
+                    var cur = made[i]; var next = made[(i + 1) % made.Count];
+                    if (cur.seg == null || next.seg == null) continue;
+                    var pa = EndPointNear(cur.seg, cur.end);
+                    var pb = EndPointNear(next.seg, cur.end);
+                    if (pa != null && pb != null) merged += Relate(doc, "sgMERGEPOINTS", pa, pb);
+                    if (cur.src.TangentToNext) tangent += Relate(doc, "sgTANGENT", cur.seg, next.seg);
+                }
+                Guarded.Step($"Profile sketch relations: {merged}/{joints} joints merged, {tangent} tangent");
                 extra?.Invoke(sm, toSketch);
             }
             finally

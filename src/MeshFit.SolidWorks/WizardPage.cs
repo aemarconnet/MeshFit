@@ -75,8 +75,8 @@ namespace MeshFit.SolidWorks
         private string Guide =>
             _kind == WizardKind.Reference ? "Click regions on the scan: a flat region gives a reference plane, a cylinder, cone or torus gives its central axis, a sphere its centre point. Preview fits them; ✔ creates them." :
             _kind == WizardKind.Primitives ? "Click the regions to turn into planes, cylinders, cones, spheres or tori. Preview fits them; ✔ creates them (as surfaces or as reference planes / axes, see Create as)." :
-            _kind == WizardKind.Extrusion ? "Click the side regions of the extruded feature. MeshFit finds the direction and sketches the profile with lines and arcs; ✔ creates the sketch and the extruded surface." :
-            _kind == WizardKind.Revolution ? "Click the regions of the revolved feature. MeshFit finds the axis and sketches the profile with lines and arcs; ✔ creates the sketch and the revolved surface." :
+            _kind == WizardKind.Extrusion ? "Click the side regions of the extruded feature. MeshFit finds the direction and sketches the profile with lines and arcs, shown on the scan (lines yellow, arcs blue, joints green = tangent, orange = corner). ✔ creates exactly that sketch and the extruded surface." :
+            _kind == WizardKind.Revolution ? "Click the regions of the revolved feature. MeshFit finds the axis and sketches the profile with lines and arcs, shown on the scan (lines yellow, arcs blue, joints green = tangent, orange = corner). ✔ creates exactly that sketch and the revolved surface." :
             "Click the freeform region(s). Preview fits a B-spline surface; ✔ creates it.";
 
         protected override void Build()
@@ -142,8 +142,10 @@ namespace MeshFit.SolidWorks
             _sketchOn = _selectedPlane = _kind == WizardKind.Extrusion ? Addin.TakeSelectedPlane() : null;
             S.WizardActive = true;
             S.PickHandler = Toggle;
-            _resultText = StartText;
-            _live = _stale = false;
+            // The sketch wizards always show what ✔ will create: the profile is previewed from the start.
+            bool sketched = _kind == WizardKind.Extrusion || _kind == WizardKind.Revolution;
+            _resultText = sketched ? "Click the regions of the feature: the profile sketch appears on the scan." : StartText;
+            _live = _stale = sketched;
             StartTimer();
             Addin.SetToolFromPage(PaintTool.PickRegion);
             S.RaiseChanged();
@@ -193,7 +195,7 @@ namespace MeshFit.SolidWorks
             if (regions.Count == 0) { _resultText = "Click one or more regions on the scan."; Refresh(); return; }
             _resultText = "Fitting…";
             Refresh();
-            Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); });
+            Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); }, _kind == WizardKind.Extrusion ? _sketchOn : null);
         }
 
         protected override void Closed(bool ok)
@@ -254,7 +256,7 @@ namespace MeshFit.SolidWorks
                     if (_picked >= 0 && _picked < sel.Count) { S.WizardRegions.Remove(sel[_picked].Id); _picked = -1; Stale(); S.RaiseChanged(); }
                     break;
                 case Id.ClearAll: S.WizardRegions.Clear(); S.ClearSketchPreview(); Stale(); S.RaiseChanged(); break;
-                case Id.PlaneAuto: _sketchOn = null; Refresh(); break;
+                case Id.PlaneAuto: _sketchOn = null; Stale(); Refresh(); break;
                 case Id.Preview:
                     if (Selected().Count == 0) { S.Say("Click one or more regions on the scan first."); return; }
                     _stale = false;
@@ -310,6 +312,7 @@ namespace MeshFit.SolidWorks
                     if (!check && _selectedPlane == null)
                         S.Say("No plane was selected before the wizard opened. Close it, select a plane or planar face, and open it again.");
                     _sketchOn = check ? null : _selectedPlane;
+                    Stale();   // the preview moves onto the chosen plane
                     break;
             }
             S.RaiseChanged(); // queued page refresh, not inside SOLIDWORKS's notification

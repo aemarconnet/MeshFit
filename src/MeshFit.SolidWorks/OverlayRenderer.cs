@@ -75,6 +75,8 @@ namespace MeshFit.SolidWorks
                 DrawArrays(Gl.GL_LINES, _lineV, _lineC);
                 DrawPolylines(_s.SketchSections, 0x9AA4AA, 1.5f, onTop: false);
                 DrawPolylines(_s.SketchCurves, 0xFFC82E, 3f, onTop: true);
+                DrawPolylines(_s.SketchArcs, 0x38C8FF, 3f, onTop: true);
+                DrawJoints(_s.SketchJoints);
                 DrawShapeOutline();
                 DrawCursor(pixelSize);
             }
@@ -150,6 +152,29 @@ namespace MeshFit.SolidWorks
                 foreach (var p in l) Gl.glVertex3d(p.X, p.Y, p.Z);
                 Gl.glEnd();
             }
+            Gl.glEnable(Gl.GL_DEPTH_TEST);
+        }
+
+        /// <summary>Sketch preview joints: green dots where segments meet tangentially, orange at sharp corners.</summary>
+        private static void DrawJoints(List<(Vec3 point, bool tangent)> joints)
+        {
+            if (joints.Count == 0) return;
+            Gl.glDisable(Gl.GL_DEPTH_TEST);
+            // Dark rim first, then the coloured dot on top.
+            Gl.glPointSize(10f);
+            Gl.Color(0x202020, 255);
+            Gl.glBegin(Gl.GL_POINTS);
+            foreach (var (p, _) in joints) Gl.glVertex3d(p.X, p.Y, p.Z);
+            Gl.glEnd();
+            Gl.glPointSize(7f);
+            Gl.glBegin(Gl.GL_POINTS);
+            foreach (var (p, tangent) in joints)
+            {
+                Gl.Color(tangent ? 0x40E060 : 0xFF7A1A, 255);
+                Gl.glVertex3d(p.X, p.Y, p.Z);
+            }
+            Gl.glEnd();
+            Gl.glPointSize(1f);
             Gl.glEnable(Gl.GL_DEPTH_TEST);
         }
 

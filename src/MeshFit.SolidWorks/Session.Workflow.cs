@@ -31,6 +31,13 @@ namespace MeshFit.SolidWorks
         public List<Vec3[]> SketchSections { get; } = new List<Vec3[]>();
         public List<Vec3[]> SketchCurves { get; } = new List<Vec3[]>();
 
+        /// <summary>
+        /// Extrusion / Revolution Wizard preview: the profile's arcs (lines go in <see cref="SketchCurves"/>), drawn in
+        /// their own colour, and the joints between segments (tangent joints and sharp corners marked differently).
+        /// </summary>
+        public List<Vec3[]> SketchArcs { get; } = new List<Vec3[]>();
+        public List<(Vec3 point, bool tangent)> SketchJoints { get; } = new List<(Vec3, bool)>();
+
         /// <summary>Outline of a Rectangle / Freehand selection being dragged (drawn on top of everything).</summary>
         public List<Vec3> ShapeOutline { get; } = new List<Vec3>();
 
@@ -40,6 +47,8 @@ namespace MeshFit.SolidWorks
         {
             SketchSections.Clear();
             SketchCurves.Clear();
+            SketchArcs.Clear();
+            SketchJoints.Clear();
         }
 
         /// <summary>

@@ -4,4 +4,7 @@
     <RootNamespace>MeshFit.Core</RootNamespace>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MeshFit.Core.Tests" />
+  </ItemGroup>
 </Project>

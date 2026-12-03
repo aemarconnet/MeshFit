@@ -21,6 +21,8 @@ namespace MeshFit.Core.Analysis
         public double Radius { get; set; }
         /// <summary>Arc runs counter-clockwise from start to end (arcs only).</summary>
         public bool CounterClockwise { get; set; }
+        /// <summary>The joint with the next segment is tangent (the sketch gets a tangent relation there).</summary>
+        public bool TangentToNext { get; set; }
         public override string ToString() => IsArc ? $"Arc R{Radius:G4}" : $"Line L{Math.Sqrt((X1 - X0) * (X1 - X0) + (Y1 - Y0) * (Y1 - Y0)):G4}";
     }
 
@@ -69,7 +71,7 @@ namespace MeshFit.Core.Analysis
     /// collapsed along the extrusion direction / around the axis onto a plane, the point band is ordered
     /// into a centre line, and the fewest lines and arcs within tolerance are fitted to it.
     /// </summary>
-    public static class SketchProfiles
+    public static partial class SketchProfiles
     {
         // ------------------------------------------------------------------ extrusion
 
@@ -237,9 +239,25 @@ namespace MeshFit.Core.Analysis
             if (path.Count < 3) throw new InvalidOperationException("Could not trace a profile — is the region an extrusion / revolution?");
             var index = new CloudIndex(cloud, Math.Max(edge * 3, 1e-9));
             prof.Closed = closed;
-            prof.Segments = Refine(LinesAndArcs(path, closed, tol), cloud, index, tol, closed);
-            if (!closed) ExtendEnds(prof.Segments, cloud, tol);
-            prof.Segments = MergeRedundant(prof.Segments, cloud, tol, closed);
+            List<ProfileSegment> segs = null;
+            try
+            {
+                segs = new ChainFitter(path, closed, cloud, tol).Fit(out var tangent);
+                if (segs != null) for (int i = 0; i < segs.Count; i++) segs[i].TangentToNext = tangent[i];
+            }
+            catch (Exception) { segs = null; }    // fall back to the older fitter below
+            if (segs == null)
+            {
+                segs = Refine(LinesAndArcs(path, closed, tol), cloud, index, tol, closed);
+                if (!closed) ExtendEnds(segs, cloud, tol);
+                segs = MergeRedundant(segs, cloud, tol, closed);
+                for (int i = 0; i < segs.Count; i++)
+                    if (closed || i < segs.Count - 1)
+                        segs[i].TangentToNext = (segs[i].IsArc || segs[(i + 1) % segs.Count].IsArc) &&
+                                                JointAngle(segs[i], segs[(i + 1) % segs.Count]) < 1.5 * Math.PI / 180;
+            }
+            // Shared end points and arc ends exactly on their circles, whatever produced the segments.
+            prof.Segments = Weld(segs, closed, 1e-3 * tol);
             // Deviation of every collapsed point from the profile.
             double max = 0, sum2 = 0;
             foreach (var (x, y) in cloud)
@@ -633,7 +651,8 @@ namespace MeshFit.Core.Analysis
 
         private static ProfileSegment Clone(ProfileSegment s) => new ProfileSegment
         {
-            IsArc = s.IsArc, X0 = s.X0, Y0 = s.Y0, X1 = s.X1, Y1 = s.Y1, Cx = s.Cx, Cy = s.Cy, Radius = s.Radius, CounterClockwise = s.CounterClockwise
+            IsArc = s.IsArc, X0 = s.X0, Y0 = s.Y0, X1 = s.X1, Y1 = s.Y1, Cx = s.Cx, Cy = s.Cy, Radius = s.Radius, CounterClockwise = s.CounterClockwise,
+            TangentToNext = s.TangentToNext
         };
 
         private static double SegmentLength(ProfileSegment s) =>
@@ -755,6 +774,7 @@ namespace MeshFit.Core.Analysis
                 var index = new CloudIndex(path, Math.Max(3 * spacing, tol));
                 segs = Refine(LinesAndArcs(simple, closed, tol), path, index, tol, closed);
                 segs = MergeRedundant(segs, path, tol, closed);
+                segs = Weld(segs, closed, 1e-3 * tol);   // shared end points, arc ends exactly on their circles
             }
             double max = 0, sum2 = 0;
             foreach (var (x, y) in pts)
@@ -766,6 +786,43 @@ namespace MeshFit.Core.Analysis
             rmsDeviation = Math.Sqrt(sum2 / pts.Count);
             return segs;
         }
+
+        /// <summary>
+        /// Everything that would stop SOLIDWORKS from making one clean, connected chain of the segments: gaps
+        /// between consecutive segments, arc ends off their circle, degenerate or backwards pieces. Empty = clean.
+        /// </summary>
+        public static List<string> ChainProblems(IList<ProfileSegment> segs, bool closed)
+        {
+            var p = new List<string>();
+            if (segs == null || segs.Count == 0) { p.Add("no segments"); return p; }
+            double size = segs.Max(s => Math.Max(Math.Max(Math.Abs(s.X0), Math.Abs(s.Y0)), Math.Max(Math.Abs(s.X1), Math.Abs(s.Y1))));
+            double eps = 1e-9 * Math.Max(1, size);
+            int n = segs.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var s = segs[i];
+                if (!(IsFinite(s.X0) && IsFinite(s.Y0) && IsFinite(s.X1) && IsFinite(s.Y1))) { p.Add($"segment {i}: not finite"); continue; }
+                double len = SegmentLength(s);
+                if (len < 1e3 * eps) p.Add($"segment {i}: degenerate ({len:G3} long)");
+                if (s.IsArc)
+                {
+                    if (!(s.Radius > 0) || !IsFinite(s.Cx) || !IsFinite(s.Cy)) p.Add($"segment {i}: bad arc");
+                    else
+                    {
+                        double e0 = Math.Abs(Dist(s.X0 - s.Cx, s.Y0 - s.Cy) - s.Radius), e1 = Math.Abs(Dist(s.X1 - s.Cx, s.Y1 - s.Cy) - s.Radius);
+                        if (Math.Max(e0, e1) > eps) p.Add($"segment {i}: arc end {Math.Max(e0, e1):G3} off its circle");
+                        if (Sweep(s) > 2 * Math.PI - 1e-6) p.Add($"segment {i}: arc sweeps a full turn");
+                    }
+                }
+                if (i == n - 1 && !closed) break;
+                var t = segs[(i + 1) % n];
+                double gap = Dist(s.X1 - t.X0, s.Y1 - t.Y0);
+                if (gap > eps) p.Add($"joint {i}→{(i + 1) % n}: gap {gap:G3}");
+            }
+            return p;
+        }
+
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
 
         /// <summary>Unit tangent at the start of a segment, in the direction of travel.</summary>
         public static (double x, double y) StartTangent(ProfileSegment s) => Tangent(s, s.X0, s.Y0);
@@ -888,7 +945,11 @@ namespace MeshFit.Core.Analysis
         /// Fewest lines and arcs (consecutive, sharing end points) within tolerance of the ordered points,
         /// by dynamic programming over break points. Lines win ties.
         /// </summary>
-        public static List<ProfileSegment> LinesAndArcs(List<(double x, double y)> p, bool closed, double tol)
+        public static List<ProfileSegment> LinesAndArcs(List<(double x, double y)> p, bool closed, double tol) =>
+            LinesAndArcs(p, closed, tol, out _);
+
+        /// <param name="starts">Index into <paramref name="p"/> where each segment starts.</param>
+        private static List<ProfileSegment> LinesAndArcs(List<(double x, double y)> p, bool closed, double tol, out List<int> starts)
         {
             var q = new List<(double x, double y)>(p);
             if (closed) q.Add(q[0]);
@@ -915,8 +976,10 @@ namespace MeshFit.Core.Analysis
                 if (cost[j] == double.MaxValue) { cost[j] = cost[j - 1] + 1; from[j] = j - 1; seg[j] = Line(q, j - 1, j); }
             }
             var list = new List<ProfileSegment>();
-            for (int j = n - 1; j > 0; j = from[j]) list.Add(seg[j]);
+            starts = new List<int>();
+            for (int j = n - 1; j > 0; j = from[j]) { list.Add(seg[j]); starts.Add(from[j]); }
             list.Reverse();
+            starts.Reverse();
             return list;
         }
 

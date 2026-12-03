@@ -108,13 +108,14 @@ namespace MeshFit.SolidWorks
         // ------------------------------------------------------------------ wizards
 
         /// <summary>Fits (primitives / Mesh Fit) or traces the profile (extrusion / revolution) and reports the result.</summary>
-        internal void WizardPreview(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done)
+        internal void WizardPreview(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done,
+                                    SwAddin.SketchPlaneChoice sketchOn = null)
         {
             Guard(() =>
             {
                 if (kind == WizardKind.Extrusion || kind == WizardKind.Revolution)
                 {
-                    PreviewProfile(kind == WizardKind.Revolution, regions, done);
+                    PreviewProfile(kind == WizardKind.Revolution, regions, done, sketchOn);
                     return;
                 }
                 foreach (var r in regions) { r.Request = request; r.Fit = null; }
@@ -168,35 +169,92 @@ namespace MeshFit.SolidWorks
             _result.Text = _status.Text;
         }
 
-        private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done)
+        // The profile last shown by a wizard preview, and what it was computed from: ✔ creates exactly this one
+        // when nothing has changed since (what you see is what you get).
+        private SketchProfile _previewProfile;
+        private string _previewKey;
+
+        /// <summary>Everything the profile depends on: kind, regions' triangles, tolerance, snap angle and margin.</summary>
+        private string ProfileKey(bool revolve, List<int> tris)
+        {
+            long h = tris.Count;
+            unchecked { foreach (int t in tris) h = h * 1000003 + t; }
+            var inv = CultureInfo.InvariantCulture;
+            return string.Join("|", revolve ? "R" : "E", tris.Count.ToString(inv), h.ToString(inv),
+                S.FitOptions.Tolerance.ToString("R", inv), ((double)_snapDeg.Value).ToString("R", inv), S.ExtentMargin.ToString("R", inv),
+                S.Mesh == null ? "0" : S.Mesh.TriangleCount.ToString(inv));
+        }
+
+        private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done, SwAddin.SketchPlaneChoice sketchOn)
         {
             if (!NeedMesh() || regions.Count == 0) return;
             ApplyFitSettings();
             var tris = regions.SelectMany(x => S.Regions.TriangleListOf(x.Id)).ToList();
-            double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value;
+            double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value, margin = S.ExtentMargin;
             var hint = regions[0].Fit?.Surface;
+            var mesh = S.Mesh;
+            string key = ProfileKey(revolve, tris);
             SketchProfile prof = null;
             Run(() =>
             {
                 Report(revolve ? "Finding the axis and the profile" : "Finding the extrusion direction and the profile", null);
+                Guarded.Step($"Profile preview: {(revolve ? "revolution" : "extrusion")} of {tris.Count:N0} triangles");
                 prof = revolve
-                    ? (SketchProfile)SketchProfiles.Revolution(S.Mesh, tris, tol, hint, 2, snap)
-                    : SketchProfiles.Extrusion(S.Mesh, tris, tol, S.ExtentMargin, snap);
+                    ? (SketchProfile)SketchProfiles.Revolution(mesh, tris, tol, hint, 2, snap)
+                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap);
+                Guarded.Step("Profile preview: " + prof.Describe(1000, "mm"));
                 return "Profile: " + prof.Describe(1000, "mm");
             }, background: true, title: revolve ? "Revolution Wizard preview" : "Extrusion Wizard preview", then: () =>
             {
-                S.ClearSketchPreview();
-                foreach (var seg in prof.Segments) S.SketchCurves.Add(SampleSegment(prof, seg));
-                var inv = CultureInfo.InvariantCulture;
-                string text = prof.Describe(1000, "mm");
-                if (prof is ExtrusionProfile ep)
-                    text += $"\nDepth {(ep.Depth * 1000).ToString("0.###", inv)} mm; direction {Describe(ep.Direction)}";
-                if (prof is RevolutionProfile rp)
-                    text += $"\nAxis {Describe(rp.Axis)}; {(rp.Sweep * 180 / Math.PI).ToString("0.#", inv)}°";
-                if (prof.MaxDeviation > 3 * tol) text += "\n⚠ The profile deviates more than 3× the tolerance: the regions may not form one simple feature.";
-                S.RaiseChanged();
-                done?.Invoke(text);
+                _previewProfile = prof;
+                _previewKey = key;
+                ShowProfilePreview(prof, sketchOn);
+                done?.Invoke(ProfileReport(prof, tol));
             });
+        }
+
+        /// <summary>The profile's text for the wizard's Result box: segments, chain check, feature parameters.</summary>
+        private static string ProfileReport(SketchProfile prof, double tol)
+        {
+            var inv = CultureInfo.InvariantCulture;
+            int n = prof.Segments.Count, joints = prof.Closed ? n : n - 1;
+            int tangent = prof.Segments.Take(joints).Count(s => s.TangentToNext);
+            var problems = SketchProfiles.ChainProblems(prof.Segments, prof.Closed);
+            string text = prof.Describe(1000, "mm");
+            text += $"\n{(prof.Closed ? "Closed" : "Open")} chain of {n} segment(s): {tangent} tangent joint(s), {joints - tangent} corner(s)" +
+                    (problems.Count == 0 ? " ✔" : $"; ⚠ {problems[0]}");
+            if (prof is ExtrusionProfile ep)
+                text += $"\nDepth {(ep.Depth * 1000).ToString("0.###", inv)} mm; direction {Describe(ep.Direction)}";
+            if (prof is RevolutionProfile rp)
+                text += $"\nAxis {Describe(rp.Axis)}; {(rp.Sweep * 180 / Math.PI).ToString("0.#", inv)}°";
+            if (prof.MaxDeviation > 3 * tol) text += "\n⚠ The profile deviates more than 3× the tolerance: the regions may not form one simple feature.";
+            return text;
+        }
+
+        /// <summary>
+        /// Draws the profile where its sketch will go: lines yellow, arcs blue, joints as dots (green = tangent,
+        /// orange = corner). An extrusion also shows its two end outlines in grey.
+        /// </summary>
+        private void ShowProfilePreview(SketchProfile prof, SwAddin.SketchPlaneChoice sketchOn)
+        {
+            S.ClearSketchPreview();
+            var shift = Vec3.Zero;
+            if (prof is ExtrusionProfile ep)
+            {
+                shift = SwAddin.ShiftOnto(ep, sketchOn) ?? Vec3.Zero;
+                foreach (var end in new[] { Vec3.Zero, ep.Direction * ep.Depth })
+                    if ((end - shift).Length > 1e-9)
+                        foreach (var seg in prof.Segments) S.SketchSections.Add(SampleSegment(prof, seg).Select(p => p + end).ToArray());
+            }
+            int n = prof.Segments.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var seg = prof.Segments[i];
+                var pts = SampleSegment(prof, seg).Select(p => p + shift).ToArray();
+                (seg.IsArc ? S.SketchArcs : S.SketchCurves).Add(pts);
+                if (prof.Closed || i < n - 1) S.SketchJoints.Add((prof.To3D(seg.X1, seg.Y1) + shift, seg.TangentToNext));
+            }
+            S.RaiseChanged();
         }
 
         private static string Describe(Vec3 d)

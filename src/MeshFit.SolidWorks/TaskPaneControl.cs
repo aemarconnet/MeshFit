@@ -1608,17 +1608,23 @@ namespace MeshFit.SolidWorks
             // Several regions (wizard input) make one feature: the first one owns it.
             var r = regions?[0] ?? S.ActiveRegion;
             var tris = regions == null ? S.Regions.TriangleListOf(r.Id) : regions.SelectMany(x => S.Regions.TriangleListOf(x.Id)).ToList();
-            double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value;
+            double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value, margin = S.ExtentMargin;
             var hint = r.Fit?.Surface;
-            SketchProfile prof = null;
+            var mesh = S.Mesh;
+            string key = ProfileKey(revolve, tris);
+            // The wizard previewed exactly this input: build what the user saw, without fitting again.
+            bool previewed = regions != null && _previewProfile != null && _previewKey == key;
+            SketchProfile prof = previewed ? _previewProfile : null;
+            if (previewed) Guarded.Step("Creating the previewed profile: " + prof.Describe(1000, "mm"));
             Run(() =>
             {
+                if (prof != null) return "Profile: " + prof.Describe(1000, "mm");
                 Report(revolve ? "Finding the axis and the profile" : "Finding the extrusion direction and the profile", null);
                 prof = revolve
-                    ? (SketchProfile)SketchProfiles.Revolution(S.Mesh, tris, tol, hint, 2, snap)
-                    : SketchProfiles.Extrusion(S.Mesh, tris, tol, S.ExtentMargin, snap);
+                    ? (SketchProfile)SketchProfiles.Revolution(mesh, tris, tol, hint, 2, snap)
+                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap);
                 return "Profile: " + prof.Describe(1000, "mm");
-            }, background: true, title: revolve ? $"Revolve '{r.Name}'" : $"Extrude '{r.Name}'", failed: () => finished?.Invoke(false), then: () =>
+            }, background: !previewed, title: revolve ? $"Revolve '{r.Name}'" : $"Extrude '{r.Name}'", failed: () => finished?.Invoke(false), then: () =>
             {
                 string warn = null;
                 if (prof is ExtrusionProfile ep && ep.DirectionResidual > Math.Sin(3 * Math.PI / 180))
@@ -1627,7 +1633,27 @@ namespace MeshFit.SolidWorks
                     warn = $"The normals miss a common axis by {rp.AxisResidual * 1000:0.###} mm on average.";
                 if (prof.MaxDeviation > 3 * tol)
                     warn = (warn == null ? "" : warn + "\n") + $"The lines-and-arcs profile deviates up to {prof.MaxDeviation * 1000:0.###} mm from the scan.";
-                if (warn != null && MessageBox.Show(this, warn + "\n\nThe region may not be a simple " + (revolve ? "revolution" : "extrusion") + ". Create it anyway?",
+                if (regions != null && !previewed)
+                {
+                    // Never commit a sketch nobody has seen: show it on the scan and ask (one dialog, warnings included).
+                    _previewProfile = prof; _previewKey = key;
+                    ShowProfilePreview(prof, sketchOn);
+                    _addin.Redraw();
+                    string q = "The profile sketch is shown on the scan (lines yellow, arcs blue, tangent joints green, corners orange).\n\n" +
+                               ProfileReport(prof, tol) +
+                               (warn != null ? "\n\n⚠ " + warn + "\nThe region may not be a simple " + (revolve ? "revolution." : "extrusion.") : "") +
+                               "\n\nCreate this sketch and the " + (revolve ? "revolved" : "extruded") + " surface?";
+                    if (MessageBox.Show(this, q, "MeshFit – " + (revolve ? "Revolution" : "Extrusion") + " Wizard", MessageBoxButtons.YesNo,
+                            warn != null ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        S.ClearSketchPreview();
+                        S.RaiseChanged();
+                        SetStatus("Not created.");
+                        finished?.Invoke(false);
+                        return;
+                    }
+                }
+                else if (warn != null && MessageBox.Show(this, warn + "\n\nThe region may not be a simple " + (revolve ? "revolution" : "extrusion") + ". Create it anyway?",
                         "MeshFit", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { finished?.Invoke(false); return; }
                 bool ok = false;
                 Run(() =>
@@ -1640,6 +1666,7 @@ namespace MeshFit.SolidWorks
                     ok = r.FeatureName != null;
                     if (ok && regions != null) foreach (var x in regions) { x.FeatureName = r.FeatureName; x.SurfaceHidden = false; }
                     if (autoNext) AfterCreate();
+                    if (regions != null && !S.WizardActive) { S.ClearSketchPreview(); S.RaiseChanged(); }   // the feature replaces the preview
                     return msg;
                 }, title: revolve ? "Creating revolved surface" : "Creating extruded surface");
                 finished?.Invoke(ok);

@@ -47,7 +47,7 @@ dotnet test tests/MeshFit.Core.Tests -c Release          # must stay green
 dotnet build src/MeshFit.SolidWorks -c Release           # compiles the net48 add-in on Linux too
 dotnet run --project tools/ApiInspector -- IModelDoc2 Sketch   # check an API signature
 # Windows: build + install into the folder SOLIDWORKS loads (all files, hashes checked)
-powershell -ExecutionPolicy Bypass -File tools/Install-Build.ps1 -Target 'D:MeshFit-SolidWorks-addin-v0.2.0'
+powershell -ExecutionPolicy Bypass -File tools/Install-Build.ps1 -Target 'D:\MeshFit-SolidWorks-addin-v0.2.0'
 ```
 
 CI (`.github/workflows/ci.yml`, windows-latest) runs the tests and builds the add-in. It uploads the

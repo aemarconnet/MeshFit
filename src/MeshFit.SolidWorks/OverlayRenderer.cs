@@ -28,6 +28,12 @@ namespace MeshFit.SolidWorks
         // The grey/curvature mesh layer is static between rebuilds: compile it once per GL context into a
         // display list instead of streaming millions of vertices from client memory on every frame.
         private readonly Dictionary<IntPtr, (uint list, int version)> _meshLists = new Dictionary<IntPtr, (uint, int)>();
+        // The paint layer goes into a display list too, but only once it has stopped changing (two frames drawn with the
+        // same paint): while painting it changes every stroke step, and compiling a list each time would be slower.
+        private readonly Dictionary<IntPtr, (uint list, int version)> _paintLists = new Dictionary<IntPtr, (uint, int)>();
+        private int _paintVersion, _paintDrawnVersion = -1, _paintStableFrames;
+        /// <summary>Below this many painted triangles, sending them every frame is cheap: no display list.</summary>
+        private const int PaintListMinTriangles = 200000;
         private object _previewMesh;
         // Preview lines per region, valid while the fit and the triangle count are unchanged.
         private readonly Dictionary<int, (FitResult fit, int tris, List<float> v, List<byte> c)> _previewCache =
@@ -69,7 +75,7 @@ namespace MeshFit.SolidWorks
                 Gl.glPolygonOffset(-1f, -2f);
                 if (_s.ShowMesh || _s.ShowCurvature || CadView) DrawMeshLayer();
                 Gl.glPolygonOffset(-2f, -4f);
-                DrawArrays(Gl.GL_TRIANGLES, _paintV, _paintC, _paintTris * 3);
+                DrawPaintLayer();
 
                 Gl.glLineWidth(1.5f);
                 DrawArrays(Gl.GL_LINES, _lineV, _lineC);
@@ -104,6 +110,33 @@ namespace MeshFit.SolidWorks
                 _meshLists[ctx] = (list, _meshVersion);
             }
             Gl.glCallList(_meshLists[ctx].list);
+        }
+
+        private void DrawPaintLayer()
+        {
+            if (_paintTris <= 0) return;
+            _paintStableFrames = _paintDrawnVersion == _paintVersion ? _paintStableFrames + 1 : 0;
+            _paintDrawnVersion = _paintVersion;
+            var ctx = Gl.wglGetCurrentContext();
+            bool have = _paintLists.TryGetValue(ctx, out var entry);
+            if (have && entry.version == _paintVersion) { Gl.glCallList(entry.list); return; }
+            if (_paintTris < PaintListMinTriangles || _paintStableFrames < 2)
+            {
+                DrawArrays(Gl.GL_TRIANGLES, _paintV, _paintC, _paintTris * 3);
+                return;
+            }
+            if (have && entry.list != 0) Gl.glDeleteLists(entry.list, 1);
+            _paintLists.Remove(ctx);
+            uint list = Gl.glGenLists(1);
+            if (list == 0) { DrawArrays(Gl.GL_TRIANGLES, _paintV, _paintC, _paintTris * 3); return; }
+            bool big = _paintTris > 1000000;
+            if (big) Guarded.Step($"Compiling the paint display list ({_paintTris:N0} triangles)");
+            Gl.glNewList(list, Gl.GL_COMPILE);
+            DrawArrays(Gl.GL_TRIANGLES, _paintV, _paintC, _paintTris * 3);
+            Gl.glEndList();
+            if (big) Guarded.Step("Paint display list ready");
+            _paintLists[ctx] = (list, _paintVersion);
+            Gl.glCallList(list);
         }
 
         /// <summary>Largest draw call: big scans are sent to the driver in batches (whole triangles / lines).</summary>
@@ -345,6 +378,7 @@ namespace MeshFit.SolidWorks
                 i++;
             }
             _paintTris = i;
+            _paintVersion++;
 
             // Iso-line previews of the fitted surfaces (with hundreds of regions only the ones being worked on).
             var lv = new List<float>();

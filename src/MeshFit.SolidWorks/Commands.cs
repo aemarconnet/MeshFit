@@ -12,8 +12,8 @@ namespace MeshFit.SolidWorks
         BrushBigger, BrushSmaller,
         Fit, FitAndGrow, CreateSurface, HideSurfaces, ShowSurfaces,
         CreateExtrude, CreateRevolve, NextFeature, StepPaint,
-        ReverseEngineer, LoadMesh, UseBodies, ExportIges, SaveProject, OpenProject, Settings,
-        TypeAuto, TypePlane, TypeCylinder, TypeCone, TypeSphere, TypeTorus, TypeFreeform, FitAll, ShowRegions,
+        LoadMesh, UseBodies, ExportIges, SaveProject, OpenProject, Settings,
+        ShowRegions,
         RegionGroups, SurfacePrimitives, ExtrusionWizard, RevolutionWizard, MeshFitWizard, MeshSketch, ToolRectangle, ToolFreehand,
         ReferenceGeometry, CreateReference, ToggleRegionColors
     }

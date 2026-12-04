@@ -172,30 +172,9 @@ namespace MeshFit.SolidWorks
                 case Cmd.ToolOff: pressed = s.Tool == PaintTool.None; break;
                 case Cmd.ToggleMode: pressed = s.RemoveMode; break;
                 case Cmd.ToggleRegionColors: pressed = s.ShowRegions; break;
-                default:
-                    var req = TypeOf(c);
-                    if (req == null) return 1;
-                    if (s.ActiveRegion == null) return 0;
-                    pressed = s.ActiveRegion.Request == req;
-                    break;
+                default: return 1;
             }
             return pressed ? 3 : 1;
-        }
-
-        /// <summary>Surface type selected by a Type* command, else null.</summary>
-        internal static FitRequest? TypeOf(Cmd c)
-        {
-            switch (c)
-            {
-                case Cmd.TypeAuto: return FitRequest.Auto;
-                case Cmd.TypePlane: return FitRequest.Plane;
-                case Cmd.TypeCylinder: return FitRequest.Cylinder;
-                case Cmd.TypeCone: return FitRequest.Cone;
-                case Cmd.TypeSphere: return FitRequest.Sphere;
-                case Cmd.TypeTorus: return FitRequest.Torus;
-                case Cmd.TypeFreeform: return FitRequest.Freeform;
-                default: return null;
-            }
         }
 
         // ---- ribbon callbacks (SOLIDWORKS calls them by name) ----

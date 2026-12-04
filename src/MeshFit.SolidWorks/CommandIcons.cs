@@ -87,11 +87,6 @@ namespace MeshFit.SolidWorks
                                 g.DrawArc(pen, 2, 6, 16, 16, 200, 140);
                                 g.DrawLine(pen, 10, 2, 10, 9); g.DrawLine(pen, 7, 5, 10, 2); g.DrawLine(pen, 13, 5, 10, 2);
                                 break;
-                            case Cmd.ReverseEngineer: // mesh triangle turning into a smooth surface
-                                g.DrawPolygon(pen, new[] { new PointF(2, 17), new PointF(7, 6), new PointF(11, 17) });
-                                g.DrawLine(pen, 4.5f, 11.5f, 9, 11.5f);
-                                g.DrawBezier(red, 10, 15, 13, 3, 16, 3, 19, 10);
-                                break;
                             case Cmd.LoadMesh: // folder with a triangle
                                 g.FillRectangle(fill, 2, 6, 16, 11);
                                 g.DrawRectangle(pen, 2, 6, 16, 11);
@@ -168,17 +163,9 @@ namespace MeshFit.SolidWorks
                                 g.DrawBezier(pen, 2, 15, 7, 4, 13, 4, 18, 15);
                                 foreach (var (x, y) in new[] { (4f, 10f), (9f, 7f), (14f, 9f), (17f, 13f) }) g.FillEllipse(Brushes.OrangeRed, x - 1.5f, y - 1.5f, 3, 3);
                                 break;
-                            case Cmd.FitAll: // several fitted curves
-                                g.DrawBezier(pen, 2, 9, 7, 2, 13, 2, 18, 9);
-                                g.DrawBezier(pen, 2, 17, 7, 10, 13, 10, 18, 17);
-                                break;
                             case Cmd.CreateSurface: // shaded surface patch
                                 g.FillPolygon(fill, new[] { new PointF(2, 14), new PointF(7, 5), new PointF(18, 6), new PointF(14, 16) });
                                 g.DrawPolygon(pen, new[] { new PointF(2, 14), new PointF(7, 5), new PointF(18, 6), new PointF(14, 16) });
-                                break;
-                            case Cmd.TypeAuto: case Cmd.TypePlane: case Cmd.TypeCylinder: case Cmd.TypeCone:
-                            case Cmd.TypeSphere: case Cmd.TypeTorus: case Cmd.TypeFreeform:
-                                using (var shape = ShapeIcons.Draw(SwAddin.TypeOf(cmd).Value)) g.DrawImage(shape, 0, 0, 20, 20);
                                 break;
                             case Cmd.ClearRegion: // eraser
                                 g.FillPolygon(fill, new[] { new PointF(3, 13), new PointF(11, 4), new PointF(17, 9), new PointF(9, 18) });

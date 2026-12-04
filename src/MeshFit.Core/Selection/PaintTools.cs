@@ -274,38 +274,9 @@ namespace MeshFit.Core.Selection
         /// sharper than <paramref name="maxEdgeAngleDeg"/>. Patches smaller than
         /// <paramref name="minTriangles"/> are left unassigned. Returns the created regions.
         /// </summary>
-        public static List<Region> AutoSegment(RegionSet set, double maxEdgeAngleDeg, int minTriangles)
-        {
-            var m = set.Mesh;
-            double cosEdge = Math.Cos(maxEdgeAngleDeg * Math.PI / 180);
-            var label = new int[m.TriangleCount];
-            var created = new List<Region>();
-            set.BeginStroke("Auto segment");
-            for (int seed = 0; seed < m.TriangleCount; seed++)
-            {
-                if (label[seed] != 0 || set.OwnerOf(seed) != RegionSet.None) continue;
-                var patch = new List<int> { seed };
-                label[seed] = 1;
-                for (int i = 0; i < patch.Count; i++)
-                {
-                    int t = patch[i];
-                    for (int k = 0; k < 3; k++)
-                    {
-                        int nb = m.Neighbors[t * 3 + k];
-                        if (nb < 0 || label[nb] != 0 || set.OwnerOf(nb) != RegionSet.None) continue;
-                        if (m.FaceNormals[t].Dot(m.FaceNormals[nb]) < cosEdge) continue;
-                        label[nb] = 1;
-                        patch.Add(nb);
-                    }
-                }
-                if (patch.Count < minTriangles) continue;
-                var r = set.AddRegion();
-                foreach (int t in patch) set.Assign(t, r.Id);
-                created.Add(r);
-            }
-            set.EndStroke();
-            return created;
-        }
+        public static List<Region> AutoSegment(RegionSet set, double maxEdgeAngleDeg, int minTriangles) =>
+            // One segmentation for everything: the full version without curvature, small patches left unpainted.
+            AutoSegment(set, maxEdgeAngleDeg, minTriangles, curvature: null, blendRadius: 0, absorbSmall: false);
 
         /// <summary>
         /// Region-group segmentation ("Auto Segment"): splits the unassigned triangles at creases sharper than

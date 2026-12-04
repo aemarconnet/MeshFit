@@ -25,7 +25,22 @@ namespace MeshFit.Core.Analysis
 
         private sealed class ChainFitter
         {
+            // ---- Tuning (all relative to the tolerance or the profile size). Change here, then run ExtrusionChainTests.
             private const double TangentDegrees = 12;
+            /// <summary>The first layout is split until it is within this fraction of the tolerance.</summary>
+            private const double InitialTolFraction = 0.5;
+            /// <summary>Acceptance measure: this percentile of the point deviations (ignores a few outlier points).</summary>
+            private const double QuantileQ = 0.98;
+            /// <summary>A simpler layout may raise the RMS to this many times the current one (and up to half the tolerance).</summary>
+            private const double RmsGrowth = 1.5, RmsTolFraction = 0.5;
+            /// <summary>Break refinement stops when Q gets this much worse than allowed.</summary>
+            private const double RefineSlack = 1.02;
+            /// <summary>An arc whose radius is larger than this many times the profile size is fitted as a line.</summary>
+            private const double MaxArcRadiusScale = 50;
+            /// <summary>A line shorter than this share of the profile may be absorbed by a whole circle.</summary>
+            private const double WholeCircleLineShare = 0.1;
+            /// <summary>Two neighbouring arcs closer than this share of the smaller radius (centres and radii) are one circle.</summary>
+            private const double SameCircleShare = 0.05;
             private readonly List<(double x, double y)> _path;
             private readonly double[] _s;
             private readonly double _len, _tol, _scale;
@@ -120,7 +135,7 @@ namespace MeshFit.Core.Analysis
             public List<ProfileSegment> Fit(out bool[] tangentToNext)
             {
                 tangentToNext = null;
-                var start = InitialLayout(0.5 * _tol);
+                var start = InitialLayout(InitialTolFraction * _tol);
                 ChainTrace?.Invoke("initial " + (start == null ? "none" : Desc(start)));
                 if (start == null) return null;
                 var cur = FirstBuild(start) ?? FirstBuild(InitialLayout(_tol));
@@ -170,7 +185,7 @@ namespace MeshFit.Core.Analysis
             }
 
             private bool Better(Result r, Result cur) =>
-                r != null && r.Q <= Math.Max(_tol, cur.Q) && r.Rms <= Math.Max(0.5 * _tol, 1.5 * cur.Rms);
+                r != null && r.Q <= Math.Max(_tol, cur.Q) && r.Rms <= Math.Max(RmsTolFraction * _tol, RmsGrowth * cur.Rms);
 
             /// <summary>Removes segments, merges neighbours of the same kind and turns arcs into lines while the fit stays within tolerance.</summary>
             private Result Simplify(Result cur)
@@ -364,7 +379,7 @@ namespace MeshFit.Core.Analysis
                         for (int i = 0; i < n - 1; i++) c.Br[i] = ParamOf(segs[i].X1, segs[i].Y1);
                     if (!_closed && c.Br.Zip(c.Br.Skip(1), (a, b) => b > a).Any(ok => !ok)) break;
                     var r = BuildBest(c);
-                    if (r == null || r.Q > Math.Max(_tol, cur.Q) * 1.02) break;
+                    if (r == null || r.Q > Math.Max(_tol, cur.Q) * RefineSlack) break;
                     cur = r;
                 }
                 return cur;
@@ -380,7 +395,7 @@ namespace MeshFit.Core.Analysis
                 if (!_closed || cur.Segments.Count != 2 || cur.Layout.Arc.Count(a => a) != 1) return cur;
                 int line = cur.Layout.Arc.IndexOf(false);
                 double total = cur.Segments.Sum(SegmentLength);
-                if (SegmentLength(cur.Segments[line]) > 0.1 * total) return cur;
+                if (SegmentLength(cur.Segments[line]) > WholeCircleLineShare * total) return cur;
                 double b0 = cur.Layout.Br[0];
                 var l = new Layout { Arc = { true, true }, Br = { b0, b0 + _len / 2 } };
                 var r = Build(l, null);
@@ -484,7 +499,7 @@ namespace MeshFit.Core.Analysis
                 var g = FitCircle(f.Select(k => (_px[k], _py[k])).ToList(), cx, cy, r);
                 if (!g.HasValue) return null;
                 (cx, cy, r) = g.Value;
-                if (!(r > 0) || r > 50 * _scale || double.IsNaN(cx) || double.IsNaN(cy)) return null;
+                if (!(r > 0) || r > MaxArcRadiusScale * _scale || double.IsNaN(cx) || double.IsNaN(cy)) return null;
                 return new Carrier { Arc = true, Cx = cx, Cy = cy, R = r };
             }
 
@@ -640,7 +655,7 @@ namespace MeshFit.Core.Analysis
                 return new Result
                 {
                     Layout = l, Segments = segs, Tangent = tan,
-                    Q = sorted.Length == 0 ? 0 : sorted[Math.Min(sorted.Length - 1, (int)(0.98 * sorted.Length))],
+                    Q = sorted.Length == 0 ? 0 : sorted[Math.Min(sorted.Length - 1, (int)(QuantileQ * sorted.Length))],
                     Rms = Math.Sqrt(sum2 / Math.Max(1, d.Length)), Max = sorted.Length == 0 ? 0 : sorted[sorted.Length - 1],
                 };
             }
@@ -749,7 +764,7 @@ namespace MeshFit.Core.Analysis
                         t.Sign = car[a].R >= car[b].R ? 1 : -1;
                         double rmin = Math.Min(car[a].R, car[b].R);
                         // Internally tangent with nearly equal radii: the touching point is undefined; it is one circle.
-                        t.Same = !t.External && Math.Abs(car[a].R - car[b].R) < 0.05 * rmin && d < 0.05 * rmin;
+                        t.Same = !t.External && Math.Abs(car[a].R - car[b].R) < SameCircleShare * rmin && d < SameCircleShare * rmin;
                     }
                     else
                     {

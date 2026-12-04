@@ -36,6 +36,8 @@ namespace MeshFit.Core.Analysis
         /// <summary>Largest / RMS distance of the region's points (collapsed onto the plane) from the profile.</summary>
         public double MaxDeviation { get; set; }
         public double RmsDeviation { get; set; }
+        /// <summary>Null when the chain fitter made the profile; otherwise why the older fallback fitter was used.</summary>
+        public string FallbackReason { get; set; }
         public Vec3 To3D(double x, double y) => Plane.ToWorld(x, y, 0);
 
         public string Describe(double k, string unit)
@@ -245,9 +247,11 @@ namespace MeshFit.Core.Analysis
                 segs = new ChainFitter(path, closed, cloud, tol).Fit(out var tangent);
                 if (segs != null) for (int i = 0; i < segs.Count; i++) segs[i].TangentToNext = tangent[i];
             }
-            catch (Exception) { segs = null; }    // fall back to the older fitter below
+            catch (Exception ex) { segs = null; prof.FallbackReason = "chain fitter error: " + ex.Message; }
             if (segs == null)
             {
+                // Older fitter: a safety net only (the tests check it is not needed for common shapes).
+                prof.FallbackReason = prof.FallbackReason ?? "no line-and-arc chain within tolerance";
                 segs = Refine(LinesAndArcs(path, closed, tol), cloud, index, tol, closed);
                 if (!closed) ExtendEnds(segs, cloud, tol);
                 segs = MergeRedundant(segs, cloud, tol, closed);
@@ -764,6 +768,16 @@ namespace MeshFit.Core.Analysis
             if (pts.Count < 2) throw new InvalidOperationException("The section is too short to sketch.");
             List<ProfileSegment> segs = null;
             if (closed && pts.Count >= 8) segs = FullCircle(pts, tol);
+            if (segs == null && pts.Count >= 4)
+            {
+                // Same chain fitter as the Extrusion / Revolution wizards: shared ends, exact arcs, exact tangency.
+                try
+                {
+                    segs = new ChainFitter(pts, closed, pts, tol).Fit(out var tangent);
+                    if (segs != null) { for (int i = 0; i < segs.Count; i++) segs[i].TangentToNext = tangent[i]; segs = Weld(segs, closed, 1e-3 * tol); }
+                }
+                catch (Exception) { segs = null; }
+            }
             if (segs == null)
             {
                 var path = closed ? RotateToCorner(pts) : pts;

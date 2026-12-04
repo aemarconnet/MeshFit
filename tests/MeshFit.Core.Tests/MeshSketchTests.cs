@@ -57,6 +57,10 @@ namespace MeshFit.Core.Tests
             Assert.True(SketchProfiles.JointAngle(segs[0], segs[1]) < 2 * Math.PI / 180);
             Assert.True(SketchProfiles.JointAngle(segs[1], segs[2]) < 2 * Math.PI / 180);
             Assert.True(res.MaxDeviation < 0.06, res.MaxDeviation.ToString());
+            // Same chain fitter as the wizards: one clean chain, the fillet's joints flagged (and made) tangent.
+            Assert.Empty(SketchProfiles.ChainProblems(segs, false));
+            Assert.True(segs[0].TangentToNext && segs[1].TangentToNext, string.Join(", ", segs.Select(s => s.TangentToNext)));
+            Assert.True(SketchProfiles.JointAngle(segs[0], segs[1]) < 0.01 * Math.PI / 180);
         }
 
         [Fact]

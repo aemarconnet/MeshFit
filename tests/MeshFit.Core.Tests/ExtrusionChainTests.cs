@@ -72,6 +72,7 @@ namespace MeshFit.Core.Tests
         {
             var problems = SketchProfiles.ChainProblems(p.Segments, p.Closed);
             Assert.True(problems.Count == 0, string.Join("\n", problems));
+            Assert.True(p.FallbackReason == null, "the old fallback fitter was used: " + p.FallbackReason);
         }
 
         private static void AssertTangentJoints(SketchProfile p, int expectedSharp)

@@ -177,15 +177,8 @@ namespace MeshFit.SolidWorks
         private string _previewKey;
 
         /// <summary>Everything the profile depends on: kind, regions' triangles, tolerance, snap angle and margin.</summary>
-        private string ProfileKey(bool revolve, List<int> tris)
-        {
-            long h = tris.Count;
-            unchecked { foreach (int t in tris) h = h * 1000003 + t; }
-            var inv = CultureInfo.InvariantCulture;
-            return string.Join("|", revolve ? "R" : "E", tris.Count.ToString(inv), h.ToString(inv),
-                S.FitOptions.Tolerance.ToString("R", inv), ((double)_snapDeg.Value).ToString("R", inv), S.ExtentMargin.ToString("R", inv),
-                S.Mesh == null ? "0" : S.Mesh.TriangleCount.ToString(inv));
-        }
+        private string ProfileKey(bool revolve, List<int> tris) =>
+            ProfilePreview.Key(revolve, tris, S.FitOptions.Tolerance, (double)_snapDeg.Value, S.ExtentMargin, S.Mesh?.TriangleCount ?? 0);
 
         private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done, SwAddin.SketchPlaneChoice sketchOn)
         {
@@ -204,7 +197,7 @@ namespace MeshFit.SolidWorks
                 prof = revolve
                     ? (SketchProfile)SketchProfiles.Revolution(mesh, tris, tol, hint, 2, snap)
                     : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap);
-                Guarded.Step("Profile preview: " + prof.Describe(1000, "mm"));
+                Guarded.Step("Profile preview: " + prof.Describe(1000, "mm") + (prof.FallbackReason == null ? "" : " — FALLBACK fitter: " + prof.FallbackReason));
                 return "Profile: " + prof.Describe(1000, "mm");
             }, background: true, title: revolve ? "Revolution Wizard preview" : "Extrusion Wizard preview", then: () =>
             {
@@ -216,22 +209,7 @@ namespace MeshFit.SolidWorks
         }
 
         /// <summary>The profile's text for the wizard's Result box: segments, chain check, feature parameters.</summary>
-        private static string ProfileReport(SketchProfile prof, double tol)
-        {
-            var inv = CultureInfo.InvariantCulture;
-            int n = prof.Segments.Count, joints = prof.Closed ? n : n - 1;
-            int tangent = prof.Segments.Take(joints).Count(s => s.TangentToNext);
-            var problems = SketchProfiles.ChainProblems(prof.Segments, prof.Closed);
-            string text = prof.Describe(1000, "mm");
-            text += $"\n{(prof.Closed ? "Closed" : "Open")} chain of {n} segment(s): {tangent} tangent joint(s), {joints - tangent} corner(s)" +
-                    (problems.Count == 0 ? " ✔" : $"; ⚠ {problems[0]}");
-            if (prof is ExtrusionProfile ep)
-                text += $"\nDepth {(ep.Depth * 1000).ToString("0.###", inv)} mm; direction {Describe(ep.Direction)}";
-            if (prof is RevolutionProfile rp)
-                text += $"\nAxis {Describe(rp.Axis)}; {(rp.Sweep * 180 / Math.PI).ToString("0.#", inv)}°";
-            if (prof.MaxDeviation > 3 * tol) text += "\n⚠ The profile deviates more than 3× the tolerance: the regions may not form one simple feature.";
-            return text;
-        }
+        private static string ProfileReport(SketchProfile prof, double tol) => ProfilePreview.Report(prof, tol);
 
         /// <summary>
         /// Draws the profile where its sketch will go: lines yellow, arcs blue, joints as dots (green = tangent,
@@ -240,48 +218,12 @@ namespace MeshFit.SolidWorks
         private void ShowProfilePreview(SketchProfile prof, SwAddin.SketchPlaneChoice sketchOn)
         {
             S.ClearSketchPreview();
-            var shift = Vec3.Zero;
-            if (prof is ExtrusionProfile ep)
-            {
-                shift = SwAddin.ShiftOnto(ep, sketchOn) ?? Vec3.Zero;
-                foreach (var end in new[] { Vec3.Zero, ep.Direction * ep.Depth })
-                    if ((end - shift).Length > 1e-9)
-                        foreach (var seg in prof.Segments) S.SketchSections.Add(SampleSegment(prof, seg).Select(p => p + end).ToArray());
-            }
-            int n = prof.Segments.Count;
-            for (int i = 0; i < n; i++)
-            {
-                var seg = prof.Segments[i];
-                var pts = SampleSegment(prof, seg).Select(p => p + shift).ToArray();
-                (seg.IsArc ? S.SketchArcs : S.SketchCurves).Add(pts);
-                if (prof.Closed || i < n - 1) S.SketchJoints.Add((prof.To3D(seg.X1, seg.Y1) + shift, seg.TangentToNext));
-            }
+            var p = ProfilePreview.Build(prof, sketchOn?.Frame);
+            S.SketchSections.AddRange(p.EndOutlines);
+            S.SketchCurves.AddRange(p.Lines);
+            S.SketchArcs.AddRange(p.Arcs);
+            S.SketchJoints.AddRange(p.Joints);
             S.RaiseChanged();
-        }
-
-        private static string Describe(Vec3 d)
-        {
-            var inv = CultureInfo.InvariantCulture;
-            if (Math.Abs(Math.Abs(d.X) - 1) < 1e-9) return "∥ X";
-            if (Math.Abs(Math.Abs(d.Y) - 1) < 1e-9) return "∥ Y";
-            if (Math.Abs(Math.Abs(d.Z) - 1) < 1e-9) return "∥ Z";
-            return $"({d.X.ToString("0.###", inv)}, {d.Y.ToString("0.###", inv)}, {d.Z.ToString("0.###", inv)})";
-        }
-
-        private static Vec3[] SampleSegment(SketchProfile p, ProfileSegment s)
-        {
-            if (!s.IsArc) return new[] { p.To3D(s.X0, s.Y0), p.To3D(s.X1, s.Y1) };
-            double a0 = Math.Atan2(s.Y0 - s.Cy, s.X0 - s.Cx), a1 = Math.Atan2(s.Y1 - s.Cy, s.X1 - s.Cx);
-            double sweep = s.CounterClockwise ? a1 - a0 : a0 - a1;
-            while (sweep <= 1e-9) sweep += 2 * Math.PI;
-            int n = Math.Max(8, (int)(sweep / (Math.PI / 36)));
-            var pts = new Vec3[n + 1];
-            for (int i = 0; i <= n; i++)
-            {
-                double a = a0 + (s.CounterClockwise ? 1 : -1) * sweep * i / n;
-                pts[i] = p.To3D(s.Cx + s.Radius * Math.Cos(a), s.Cy + s.Radius * Math.Sin(a));
-            }
-            return pts;
         }
 
         private string Summary(List<Region> regions)

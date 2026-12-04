@@ -31,14 +31,8 @@ namespace MeshFit.SolidWorks
         /// How far the profile moves along the extrusion direction to lie on the chosen plane; null when the plane is
         /// not square to the extrusion (within 0.5°) or none was chosen.
         /// </summary>
-        internal static Vec3? ShiftOnto(ExtrusionProfile p, SketchPlaneChoice on)
-        {
-            if (on == null) return null;
-            Vec3 dir = p.Plane.ZAxis;
-            double dn = dir.Dot(on.Frame.ZAxis);
-            if (Math.Abs(dn) < Math.Cos(0.5 * Math.PI / 180)) return null;
-            return dir * ((on.Frame.Origin - p.Plane.Origin).Dot(on.Frame.ZAxis) / dn);
-        }
+        internal static Vec3? ShiftOnto(ExtrusionProfile p, SketchPlaneChoice on) =>
+            on == null ? null : ProfilePreview.ShiftOnto(p, on.Frame);
 
         internal string CreateExtrudedSurface(Region r, ExtrusionProfile p, Action<string, double?> progress = null, SketchPlaneChoice on = null)
         {

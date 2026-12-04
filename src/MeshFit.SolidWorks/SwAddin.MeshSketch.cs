@@ -168,7 +168,7 @@ namespace MeshFit.SolidWorks
                             var pa = EndPointNear(cur.seg, cur.b);
                             var pb = EndPointNear(next.seg, cur.b);
                             if (pa != null && pb != null) added += Relate(doc, "sgMERGEPOINTS", pa, pb);
-                            if ((cur.src.IsArc || next.src.IsArc) && SketchProfiles.JointAngle(cur.src, next.src) < 1.5 * Math.PI / 180)
+                            if (cur.src.TangentToNext || ((cur.src.IsArc || next.src.IsArc) && SketchProfiles.JointAngle(cur.src, next.src) < 1.5 * Math.PI / 180))
                                 added += Relate(doc, "sgTANGENT", cur.seg, next.seg);
                         }
                     }

@@ -7,7 +7,7 @@ pre-release **v0.2.0** (see `docs/release-notes/v0.2.0.md`).
 
 | Area | Verified by | Status |
 |---|---|---|
-| Core geometry (fitting, clean geometry, sketches, sections, segmentation, alignment, IGES) | 57 xUnit tests on synthetic noisy data, plus reproductions at 660k and 11M triangles | ✅ Passing |
+| Core geometry (fitting, clean geometry, sketches, sections, segmentation, alignment, IGES) | xUnit tests (93 on 2026-12-03) on synthetic noisy data, plus reproductions at 660k and 11M triangles | ✅ Passing |
 | Add-in compiles against SOLIDWORKS 2024 interop | Linux build + Windows CI | ✅ |
 | Add-in loads, ribbon tab appears, mesh import works | User (SOLIDWORKS 2026 SP3.2): "I love the tab in the command manager"; the log shows the mesh installing | ✅ |
 | Position Mesh (Align Scan) dialog | User log: NullReferenceException in `FillMateLists` | 🔧 Fixed in `584c5d1`, not re-tested |
@@ -33,24 +33,24 @@ pre-release **v0.2.0** (see `docs/release-notes/v0.2.0.md`).
 ## Known issues and risks (most important first)
 
 1. **Region creation crash:** the fix is unconfirmed (see above).
-2. **Classification time on huge scans.** Auto Segment on 11M triangles can create thousands of
-   regions; classifying them (each region fitted) can take a very long time in the background. It is
-   cancellable and the biggest regions go first, but consider:
-   - classifying only regions above a size;
-   - classifying on demand (when a region is selected or a wizard previews).
-3. **`ApplySegmentation` on the UI thread** takes about 4 s for 11M triangles. Most of it is
-   `RegionSet.EndStroke` building the undo record with LINQ over 11M entries. Optimise: a direct
-   array-based record, or a special "bulk assign" undo record.
-4. **`Session.FitAndGrow` runs on a worker and mutates the `RegionSet`.** Convert it to the snapshot
-   pattern: grow on a mask copy, apply on the UI thread.
-5. **`CreateSurfaces` fits missing regions synchronously on the UI thread** (`Session.FitRegion`).
-   Big regions freeze SOLIDWORKS. Fit on a worker first (like `FitRegions`), then create.
+2. **Classification time on huge scans.** Partly fixed (2026-12-03): classifying is off by default, and
+   when on, Auto Segment classifies only the 200 biggest regions (`MaxClassifyRegions`); the rest are
+   fitted when used (`EnsureFitted`, wizard preview). Not measured on the 11M scan yet.
+3. ~~`ApplySegmentation` undo record built with LINQ.~~ Fixed: `RegionSet` undo records are parallel
+   arrays and `UpdateCounts` uses an array (test: 1M-triangle step + undo under 2 s). Not re-measured
+   on the 11M scan.
+4. ~~`Session.FitAndGrow` mutated the `RegionSet` from a worker.~~ Fixed: `SnapshotForGrow` →
+   `ComputeFitAndGrow` (worker, private owner copy) → `ApplyFitAndGrow` (UI thread, one undo step).
+5. ~~Creating surfaces fitted missing regions on the UI thread.~~ Fixed: `EnsureFitted` fits them on a
+   worker (Esc cancels), then creation continues on the UI thread. Same for reference geometry and
+   the wizards.
 6. **Rendering of 10M+ triangle scans:**
    - the mesh layer is a display list (copied into driver memory);
-   - the paint layer is drawn every frame from client arrays, in batches.
+   - the paint layer is a display list too once it settles (two frames with the same paint, 200k+
+     triangles; `DrawPaintLayer`); while painting it is drawn from client arrays, in batches.
 
-   If frames are slow or the driver struggles, switch to VBOs (`glGenBuffers` via
-   `wglGetProcAddress`), or draw a decimated proxy of the grey mesh.
+   If frames are still slow, switch to VBOs (`glGenBuffers` via `wglGetProcAddress`), or draw a
+   decimated proxy of the grey mesh.
 7. **Rectangle/Freehand on huge scans:** one ray cast per candidate triangle (in parallel). A
    screen-wide box over millions of triangles can pause for seconds. Consider a depth-buffer
    visibility pass, or limiting candidates by screen-space binning.
@@ -64,12 +64,16 @@ pre-release **v0.2.0** (see `docs/release-notes/v0.2.0.md`).
 9. **Unicode marks** (✔ ⚠ ○ ·) in PropertyManager list and label text: rendering not confirmed.
    Fall back to ASCII if the user sees boxes.
 10. **The task pane duplicates many commands** from before the redesign: tabs Fit/Fillets/Output and
-    the step bar. Consider trimming it to the region list, reports and settings once the
-    PropertyManager workflow is confirmed.
-11. **Legacy aliases:**
-    - `Cmd.ReverseEngineer` routes to Region Groups;
-    - the `Type*` commands and the old quick-create items remain;
-    - the 3-argument `PaintTools.AutoSegment` is still used by the task pane's legacy button.
+    the step bar. Deliberately kept: some tools exist only there (IGES export, fillet analysis
+    buttons, zebra, mesh units). Trim it to the region list, reports and settings once the user has
+    confirmed the PropertyManager workflow in SOLIDWORKS. The code is already split by area
+    (`TaskPaneControl.*.cs`).
+11. ~~Legacy aliases.~~ Removed (2026-12-03): `Cmd.ReverseEngineer`, the `Type*` commands and
+    `FitAll`; the 3-argument `PaintTools.AutoSegment` is a thin call to the full one, and the task
+    pane button uses the background `AutoSegmentRegions`.
+12. **Old profile fitter** (`Refine` / `LinesAndArcs` / `MergeRedundant`) is kept only as a safety
+    net for the chain fitter (wizards and Mesh Sketch). When it is used, `SketchProfile.FallbackReason`
+    is logged and shown in the Result box. Remove it once user tests never show a fallback.
 
 ## Backlog: user-visible gaps against the reference tools
 

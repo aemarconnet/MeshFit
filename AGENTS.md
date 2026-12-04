@@ -32,6 +32,7 @@ src/MeshFit.Cli/         net8.0 batch tool (fit a mesh file from the command lin
 tests/MeshFit.Core.Tests xUnit tests on synthetic noisy meshes (all must pass)
 tools/ApiInspector       offline lookup of SOLIDWORKS interop signatures and enum values
 tools/swhelp.py          fetches SOLIDWORKS API help pages as text
+tools/Install-Build.ps1   builds the add-in and copies every file into the user's install folder(s)
 docs/workflow-comparison.html  UI benchmark vs Geomagic Design X, Mesh2Surface, QUICKSURFACE, ScanTo3D
 docs/handoff/            this handoff
 README.md                user-facing manual (installation, workflow, troubleshooting)
@@ -45,6 +46,8 @@ export PATH=$HOME/.dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 dotnet test tests/MeshFit.Core.Tests -c Release          # must stay green
 dotnet build src/MeshFit.SolidWorks -c Release           # compiles the net48 add-in on Linux too
 dotnet run --project tools/ApiInspector -- IModelDoc2 Sketch   # check an API signature
+# Windows: build + install into the folder SOLIDWORKS loads (all files, hashes checked)
+powershell -ExecutionPolicy Bypass -File tools/Install-Build.ps1 -Target 'D:MeshFit-SolidWorks-addin-v0.2.0'
 ```
 
 CI (`.github/workflows/ci.yml`, windows-latest) runs the tests and builds the add-in. It uploads the

@@ -1756,6 +1756,25 @@ namespace MeshFit.SolidWorks
             }, failed: () => ApplyFits(jobs.Select(j => j.region).ToList(), results));
         }
 
+        /// <summary>
+        /// True when every painted region already has a fit. Otherwise fits the missing ones on a worker (Esc
+        /// cancels) and returns false; when that finishes, <paramref name="next"/> runs on the UI thread with the
+        /// regions that now have a fit (a region whose fit failed is left out, so this never loops).
+        /// </summary>
+        private bool EnsureFitted(List<Region> regions, Action<List<Region>> next)
+        {
+            var missing = regions.Where(r => r.TriangleCount > 0 && r.Fit == null).ToList();
+            if (missing.Count == 0) return true;
+            Guarded.Step($"Fitting {missing.Count} region(s) before creating");
+            FitRegions(missing, () =>
+            {
+                var ok = regions.Where(r => r.TriangleCount > 0 && r.Fit != null).ToList();
+                if (ok.Count == 0) return;
+                next(ok);
+            });
+            return false;
+        }
+
         /// <summary>UI thread: stores the fits computed so far (also after Esc).</summary>
         private void ApplyFits(List<Region> regions, FitResult[] results)
         {
@@ -1769,7 +1788,21 @@ namespace MeshFit.SolidWorks
             if (!NeedRegion()) return;
             ApplyFitSettings();
             var r = S.ActiveRegion;
-            Run(() => S.FitAndGrow(r, Token, Report), background: true, title: $"Fit + grow '{r.Name}'");
+            Session.GrowSnapshot snap;
+            try { snap = S.SnapshotForGrow(r); }
+            catch (InvalidOperationException ex) { SetStatus(ex.Message); return; }
+            Session.GrowResult result = null;
+            // The worker grows a private copy of the triangle owners; the result is applied here, on the UI thread.
+            Run(() =>
+            {
+                result = Session.ComputeFitAndGrow(snap, Token, Report);
+                return $"Fit + grow '{snap.Name}': {result.Fit.Surface.Kind}, {result.Added.Count:N0} triangles to add";
+            }, background: true, title: $"Fit + grow '{r.Name}'", then: () =>
+            {
+                Guarded.Step($"Fit + grow apply: {result.Added.Count:N0} triangles");
+                SetStatus(S.ApplyFitAndGrow(r, snap, result));
+                ShowResult(S.ActiveRegion);
+            });
         }
 
         private void GrowToSurface()
@@ -1815,7 +1848,7 @@ namespace MeshFit.SolidWorks
             regions = regions.Where(r => r.TriangleCount > 0).ToList();
             if (regions.Count == 0) { SetStatus("No painted region to create a surface from."); return false; }
             ApplyFitSettings();
-            foreach (var r in regions.Where(r => r.Fit == null)) S.FitRegion(r);
+            if (!EnsureFitted(regions, ok => CreateSurfaces(ok, autoNext))) return false;
 
             var existing = regions.Where(r => _addin.FindFeature(r) != null).ToList();
             bool replace = false;

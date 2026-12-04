@@ -29,7 +29,7 @@ The detailed handoff is in [`docs/handoff/`](docs/handoff/README.md). Read it in
 src/MeshFit.Core/        netstandard2.0, no dependencies: mesh, regions, fitting, analysis, export
 src/MeshFit.SolidWorks/  net48 x64 COM add-in: ribbon, PropertyManager pages, task pane, OpenGL overlay
 src/MeshFit.Cli/         net8.0 batch tool (fit a mesh file from the command line)
-tests/MeshFit.Core.Tests xUnit tests on synthetic noisy meshes (57 tests, all passing)
+tests/MeshFit.Core.Tests xUnit tests on synthetic noisy meshes (all must pass)
 tools/ApiInspector       offline lookup of SOLIDWORKS interop signatures and enum values
 tools/swhelp.py          fetches SOLIDWORKS API help pages as text
 docs/workflow-comparison.html  UI benchmark vs Geomagic Design X, Mesh2Surface, QUICKSURFACE, ScanTo3D

@@ -487,30 +487,6 @@ namespace MeshFit.SolidWorks
             return res;
         }
 
-        public FitResult FitRegion(Region r)
-        {
-            var tris = Regions.TriangleListOf(r.Id);
-            if (tris.Count < 3) throw new InvalidOperationException($"'{r.Name}' has no painted triangles.");
-            FitOptions.Request = r.Request;
-            var res = SurfaceFitter.Fit(Mesh, tris, FitOptions);
-            if (Idealize.RoundDimensions || Idealize.SnapToAxes || Idealize.SnapToFeatures || Idealize.Tangency)
-            {
-                // Clean geometry: snap / align / make tangent / round, within tolerance.
-                Idealize.Tolerance = FitOptions.Tolerance;
-                var pts = RegionPoints(r);
-                var others = Regions.Regions.Where(o => o != r && o.Fit?.Surface != null).Select(o => (o.Name, o.Fit.Surface));
-                var ideal = Idealizer.Idealize(res.Surface, pts, others, Idealize);
-                if (ideal.Applied.Count > 0)
-                {
-                    res.Surface = ideal.Surface;
-                    res.Stats = SurfaceFitter.Evaluate(ideal.Surface, pts, FitOptions.Tolerance);
-                    res.Constraints = ideal.Applied;
-                }
-            }
-            r.Fit = res;
-            return res;
-        }
-
         /// <summary>Which unpainted triangles growing may take (excludes adjacent fillets when enabled).</summary>
         private Func<int, bool> GrowAvailable(Region r)
         {
@@ -539,44 +515,97 @@ namespace MeshFit.SolidWorks
             return n;
         }
 
-        /// <summary>
-        /// Fit, grow to everything within tolerance of the fit, refit — repeated until the region stops
-        /// growing. Stops at adjacent fillets when enabled. One undo step.
-        /// </summary>
-        public string FitAndGrow(Region r, System.Threading.CancellationToken ct = default, Action<string, double?> progress = null)
+        /// <summary>Everything Fit + grow needs, copied on the UI thread so the work can run on a worker.</summary>
+        public sealed class GrowSnapshot
         {
-            int start = Regions.TriangleListOf(r.Id).Count;
+            public TriMesh Mesh;
+            public int[] Owners;
+            public int RegionId;
+            public string Name;
+            public FitOptions Options;
+            public IdealizeOptions Idealize;
+            public List<(string name, FittedSurface surface)> Others;
+            public Curvature Curvature;
+            public double BlendRadius;
+            public int StartCount;
+            public FitResult OldFit;
+        }
+
+        public sealed class GrowResult
+        {
+            public FitResult Fit;
+            /// <summary>Triangles that were unpainted in the snapshot and now belong to the region.</summary>
+            public List<int> Added = new List<int>();
+        }
+
+        /// <summary>UI thread: copies the inputs of <see cref="ComputeFitAndGrow"/>.</summary>
+        public GrowSnapshot SnapshotForGrow(Region r)
+        {
+            int start = r.TriangleCount;
+            if (start < 3) start = Regions.TriangleListOf(r.Id).Count;
             if (start < 3) throw new InvalidOperationException($"'{r.Name}' has no painted triangles.");
-            var oldFit = r.Fit;
-            Regions.BeginStroke("Fit + grow");
-            try
+            var o = FitOptions.Clone();
+            o.Request = r.Request;
+            return new GrowSnapshot
             {
-                for (int pass = 0; pass < 8; pass++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    progress?.Invoke($"Fit + grow '{r.Name}': fitting (pass {pass + 1})", (pass + 0.0) / 8);
-                    FitRegion(r);
-                    ct.ThrowIfCancellationRequested();
-                    progress?.Invoke($"Fit + grow '{r.Name}': growing over the {r.Fit.Surface.Kind.ToString().ToLowerInvariant()} (pass {pass + 1})", (pass + 0.5) / 8);
-                    int added = Grow(r);
-                    Regions.UpdateCounts();
-                    if (added <= Math.Max(3, r.TriangleCount / 200)) break;
-                }
+                Mesh = Mesh, Owners = (int[])Regions.Owners.Clone(), RegionId = r.Id, Name = r.Name,
+                Options = o, Idealize = Idealize.Clone(),
+                Others = Regions.Regions.Where(x => x != r && x.Fit?.Surface != null).Select(x => (x.Name, x.Fit.Surface)).ToList(),
+                Curvature = UseFeatures ? Curvature : null, BlendRadius = BlendRadius, StartCount = start, OldFit = r.Fit
+            };
+        }
+
+        /// <summary>
+        /// Worker thread: fit, grow to everything within tolerance of the fit, refit, until the region stops
+        /// growing. Works only on the snapshot (a private copy of the triangle owners); nothing shared is touched.
+        /// </summary>
+        public static GrowResult ComputeFitAndGrow(GrowSnapshot s, System.Threading.CancellationToken ct = default,
+                                                   Action<string, double?> progress = null)
+        {
+            var owners = s.Owners;
+            var mask = new bool[owners.Length];
+            var tris = new List<int>();
+            for (int t = 0; t < owners.Length; t++) if (owners[t] == s.RegionId) { mask[t] = true; tris.Add(t); }
+            var res = new GrowResult();
+            for (int pass = 0; pass < 8; pass++)
+            {
                 ct.ThrowIfCancellationRequested();
-                progress?.Invoke($"Fit + grow '{r.Name}': final fit", 0.95);
-                FitRegion(r);
+                progress?.Invoke($"Fit + grow '{s.Name}': fitting (pass {pass + 1})", pass / 8.0);
+                res.Fit = ComputeFit(s.Mesh, tris, s.Options, s.Idealize.Clone(), s.Others);
+                ct.ThrowIfCancellationRequested();
+                progress?.Invoke($"Fit + grow '{s.Name}': growing over the {res.Fit.Surface.Kind.ToString().ToLowerInvariant()} (pass {pass + 1})", (pass + 0.5) / 8);
+                Func<int, bool> available = t => owners[t] == RegionSet.None && !mask[t];
+                if (s.Curvature != null)
+                {
+                    var feature = FeatureTools.IsFeature(s.Curvature, s.Curvature.MedianKMax(tris), s.BlendRadius);
+                    var free = available;
+                    available = t => free(t) && !feature(t);
+                }
+                var before = (bool[])mask.Clone();
+                MaskOps.GrowToSurface(s.Mesh, mask, available, res.Fit.Surface, s.Options.Tolerance);
+                int added = 0;
+                for (int t = 0; t < mask.Length; t++)
+                    if (mask[t] && !before[t]) { tris.Add(t); res.Added.Add(t); added++; }
+                if (added <= Math.Max(3, tris.Count / 200)) break;
             }
-            catch (OperationCanceledException)
-            {
-                // Abort = leave everything as it was.
-                Regions.EndStroke();
-                Regions.Undo();
-                r.Fit = oldFit;
-                throw;
-            }
-            finally { Regions.EndStroke(); }
-            int end = Regions.TriangleListOf(r.Id).Count;
-            return $"{r.Name}: {r.Fit.Surface.Kind}, {start:N0} → {end:N0} triangles, max dev {r.Fit.Stats.MaxAbs * 1000:0.###} mm";
+            ct.ThrowIfCancellationRequested();
+            progress?.Invoke($"Fit + grow '{s.Name}': final fit", 0.95);
+            res.Fit = ComputeFit(s.Mesh, tris, s.Options, s.Idealize.Clone(), s.Others);
+            return res;
+        }
+
+        /// <summary>
+        /// UI thread: applies a Fit + grow result as one undo step. Triangles painted into another region while the
+        /// worker ran are left alone.
+        /// </summary>
+        public string ApplyFitAndGrow(Region r, GrowSnapshot s, GrowResult res)
+        {
+            if (!Regions.Regions.Contains(r) || !ReferenceEquals(Mesh, s.Mesh)) return $"'{s.Name}' changed while it was growing; nothing applied.";
+            Regions.BeginStroke("Fit + grow");
+            foreach (int t in res.Added) if (Regions.OwnerOf(t) == RegionSet.None) Regions.Assign(t, r.Id);
+            r.Fit = res.Fit;
+            Regions.EndStroke();
+            return $"{r.Name}: {r.Fit.Surface.Kind}, {s.StartCount:N0} → {r.TriangleCount:N0} triangles, max dev {r.Fit.Stats.MaxAbs * 1000:0.###} mm";
         }
 
         public int GrowToFillets(Region r)

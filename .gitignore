@@ -5,3 +5,14 @@ obj/
 *.suo
 TestResults/
 packages/
+
+# Local install copies of the add-in and the user's scans / SOLIDWORKS files: never commit these.
+MeshFit-SolidWorks-addin-*/
+Sample Scan*/
+*.ply
+*.stl
+*.STL
+*.SLDPRT
+*.SLDASM
+*.SLDDRW
+~$*

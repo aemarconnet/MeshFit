@@ -7,7 +7,7 @@
 | `src/MeshFit.Core` | netstandard2.0, no dependencies | All geometry: mesh, regions, fitting, analysis, alignment, export. Pure and testable on Linux. |
 | `src/MeshFit.SolidWorks` | net48, x64, COM-visible types | The SOLIDWORKS add-in: UI, input, overlay drawing, SOLIDWORKS feature creation. |
 | `src/MeshFit.Cli` | net8.0 | `meshfit fit <mesh> [options]` and `meshfit sample <out.stl>`: batch fitting and IGES output. |
-| `tests/MeshFit.Core.Tests` | net8.0, xUnit | 57 tests on synthetic noisy meshes (`TestMeshes.Grid`, `TestMeshes.Box`). |
+| `tests/MeshFit.Core.Tests` | net8.0, xUnit | xUnit tests on synthetic noisy meshes (`TestMeshes.Grid`, `TestMeshes.Box`). |
 | `tools/ApiInspector` | net8.0 | Prints SOLIDWORKS interop members and enum values from the NuGet DLLs. Not in the .sln. |
 
 ## Units and conventions

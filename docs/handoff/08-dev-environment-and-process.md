@@ -10,7 +10,7 @@ NuGet, and the SOLIDWORKS interop from NuGet too. It cannot *run* there.
 curl -sSL https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh && bash dotnet-install.sh --channel 8.0 --install-dir ~/.dotnet
 export PATH=$HOME/.dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 
-dotnet test tests/MeshFit.Core.Tests -c Release        # 57 tests, about 5 s
+dotnet test tests/MeshFit.Core.Tests -c Release        # about 85 tests, under a minute
 dotnet build src/MeshFit.SolidWorks -c Release         # add-in (net48 x64)
 dotnet build src/MeshFit.Cli -c Release                # CLI
 python3 tools/check_callbacks.py                       # every ribbon/menu command has its callbacks

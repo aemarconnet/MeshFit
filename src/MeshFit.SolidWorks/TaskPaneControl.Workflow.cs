@@ -142,6 +142,8 @@ namespace MeshFit.SolidWorks
                     return;
                 }
                 foreach (var r in regions.Where(r => r.Request != request || r.Fit == null)) { r.Request = request; r.Fit = null; }
+                // Fit on a worker first (big regions would freeze SOLIDWORKS), then create on the UI thread.
+                if (!EnsureFitted(regions, ok => WizardCreate(kind, ok, request, done, sketchOn, output))) return;
                 string text = "";
                 if (output != PrimitiveOutput.Reference)
                 {
@@ -164,7 +166,7 @@ namespace MeshFit.SolidWorks
             regions = regions.Where(r => r.TriangleCount > 0).ToList();
             if (regions.Count == 0) { SetStatus("No painted region to create reference geometry from."); return; }
             ApplyFitSettings();
-            foreach (var r in regions.Where(r => r.Fit == null)) S.FitRegion(r);
+            if (!EnsureFitted(regions, ok => CreateReference(ok))) return;
             Run(() => { using (_addin.KeepView()) return _addin.CreateReferenceGeometry(regions, Report); }, title: "Creating reference geometry");
             _result.Text = _status.Text;
         }

@@ -57,6 +57,27 @@ namespace MeshFit.SolidWorks
         internal OverlayRenderer Renderer { get; private set; }
         internal ISldWorks App => _app;
 
+        /// <summary>Version plus the git commit it was built from, e.g. 0.2.0+38f706b.</summary>
+        internal static string BuildVersion(Type t)
+        {
+            var a = t.Assembly;
+            var info = (System.Reflection.AssemblyInformationalVersionAttribute)System.Attribute.GetCustomAttribute(a, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+            string v = info?.InformationalVersion ?? a.GetName().Version.ToString();
+            int plus = v.IndexOf('+');
+            return plus > 0 && v.Length > plus + 8 ? v.Substring(0, plus + 8) : v;
+        }
+
+        /// <summary>
+        /// Null when MeshFit.Core.dll comes from the same build as this add-in. A mismatch happens when only some files
+        /// of a new build were copied; the two then disagree in ways that can crash SOLIDWORKS.
+        /// </summary>
+        internal static string CoreMismatch()
+        {
+            string addin = BuildVersion(typeof(SwAddin)), core = BuildVersion(typeof(MeshFit.Core.Mesh.TriMesh));
+            return addin == core ? null
+                : $"MeshFit.Core.dll ({core}) is from a different build than MeshFit.SolidWorks.dll ({addin}). Copy all files of one release into the add-in folder and restart SOLIDWORKS.";
+        }
+
         // ------------------------------------------------------------------ ISwAddin
 
         public bool ConnectToSW(object thisSw, int cookie)
@@ -64,7 +85,9 @@ namespace MeshFit.SolidWorks
             try
             {
                 _app = (ISldWorks)thisSw;
-                Guarded.Write($"MeshFit {typeof(SwAddin).Assembly.GetName().Version} connecting to SOLIDWORKS {_app.RevisionNumber()}");
+                Guarded.Write($"MeshFit {BuildVersion(typeof(SwAddin))} connecting to SOLIDWORKS {_app.RevisionNumber()}");
+                string coreMismatch = CoreMismatch();
+                if (coreMismatch != null) Guarded.Write("WARNING " + coreMismatch);
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => Guarded.Write("UNHANDLED (terminating=" + e.IsTerminating + "): " + e.ExceptionObject);
                 Guarded.InstallFirstChanceLog(System.Threading.Thread.CurrentThread.ManagedThreadId);
                 _cookie = cookie;
@@ -78,17 +101,18 @@ namespace MeshFit.SolidWorks
                 _control = new TaskPaneControl(this);
                 _control.CreateControl();
                 _pane.DisplayWindowFromHandlex64(_control.Handle.ToInt64());
+                if (coreMismatch != null) Session.Say("⚠ " + coreMismatch);
 
                 ((SldWorks)_app).ActiveModelDocChangeNotify += OnActiveDocChanged;
                 try { AddContextMenus(); }
-                catch (Exception ex) { Trace.WriteLine("MeshFit context menu: " + ex); }
+                catch (Exception ex) { Guarded.Report("adding the right-click menu", ex); }
                 try { AddRibbon(cookie); }
-                catch (Exception ex) { Trace.WriteLine("MeshFit ribbon: " + ex); }
+                catch (Exception ex) { Guarded.Report("adding the MeshFit ribbon tab", ex); }
                 return true;
             }
             catch (Exception ex)
             {
-                Trace.WriteLine("MeshFit connect failed: " + ex);
+                Guarded.Write("MeshFit connect failed: " + ex);
                 return false;
             }
         }

@@ -102,23 +102,27 @@ Requirements: SOLIDWORKS 2018 or newer (64-bit) and .NET Framework 4.8.
      The output is in `src/MeshFit.SolidWorks/bin/Release/net48/`.
 2. Copy that folder to a permanent location, for example `C:\Tools\MeshFit\`. SOLIDWORKS loads the
    DLL from there every time it starts.
-3. Right-click `register.bat` and choose **Run as administrator**. The script unblocks the
-   downloaded files and registers the DLL with `RegAsm /codebase`.
+3. Double-click `register.bat`. It asks for administrator rights, checks that all files are there,
+   warns if SOLIDWORKS is still open, unblocks the downloaded files and registers the DLL with
+   `RegAsm /codebase`. It ends by showing the version it registered.
 4. Start SOLIDWORKS. The **MeshFit** tab appears on the CommandManager ribbon of part documents,
    and the MeshFit task pane is on the right. If neither appears, enable MeshFit under *Tools >
    Add-Ins*.
 
 **Upgrading:**
 1. Close SOLIDWORKS.
-2. Replace the files in the same folder, or unzip the new version to a new folder.
-3. Run the new `register.bat` as administrator. It points SOLIDWORKS at the new location.
+2. Replace ALL the files in the same folder (not just the add-in DLL), or unzip the new version to a
+   new folder. If `MeshFit.Core.dll` and `MeshFit.SolidWorks.dll` come from different builds,
+   MeshFit says so in the task pane and the log at start-up.
+3. Double-click the new `register.bat`. It points SOLIDWORKS at the new location.
 4. If the MeshFit ribbon tab still shows old buttons after a restart, right-click the CommandManager
    tabs, hide the MeshFit tab and show it again. If that doesn't help, reset the CommandManager
    layout from *Tools > Customize*.
 
-The first line of `%LOCALAPPDATA%\MeshFit\MeshFit.log` after a start shows the running version.
+The first line of `%LOCALAPPDATA%\MeshFit\MeshFit.log` after a start shows the running version and
+the commit it was built from (for example `0.2.0+38f706b`).
 
-To uninstall, run `unregister.bat` as administrator.
+To uninstall, double-click `unregister.bat`.
 
 By default the build compiles against the SOLIDWORKS 2024 API from NuGet. Because SOLIDWORKS COM
 interfaces only ever grow, the same build also runs on older and newer versions. To compile against

@@ -44,9 +44,12 @@ namespace MeshFit.SolidWorks
 
         // ------------------------------------------------------------------ Region Groups
 
+        /// <summary>Auto Segment classifies at most this many regions (the biggest); the rest are fitted on use.</summary>
+        private const int MaxClassifyRegions = 200;
+
         /// <summary>
         /// Auto Segment (Design X's name): split the unassigned scan into regions at creases and, once the curvature
-        /// analysis is ready, at fillets; then optionally classify every new region by fitting it (Esc cancels).
+        /// analysis is ready, at fillets; then optionally classify the biggest new regions by fitting them (Esc cancels).
         /// </summary>
         internal void AutoSegmentRegions(double angleDeg, double blendRadius, int minTriangles, bool classify, bool resegment)
         {
@@ -82,9 +85,17 @@ namespace MeshFit.SolidWorks
                     SetStatus($"Auto Segment: {created.Count} region(s)" + (curvature == null
                         ? " (creases only; run it again when the curvature analysis is ready to split at fillets)." : "."));
                     if (classify && created.Count > 0)
-                        FitRegions(created.OrderByDescending(r => r.TriangleCount).ToList(),
-                            () => SetStatus($"Auto Segment: {created.Count} region(s) classified. Pick regions for Surface Primitives or the wizards."),
+                    {
+                        // Huge scans can give thousands of regions: classify only the biggest ones now. The rest are fitted
+                        // when they are used (wizard preview, Create, Fit), so nothing is lost, only deferred.
+                        var biggest = created.OrderByDescending(r => r.TriangleCount).Take(MaxClassifyRegions).ToList();
+                        int later = created.Count - biggest.Count;
+                        FitRegions(biggest,
+                            () => SetStatus($"Auto Segment: {created.Count} region(s); {biggest.Count} classified" +
+                                            (later > 0 ? $", the {later} smallest are fitted when you use them." : ".") +
+                                            " Pick regions for Surface Primitives or the wizards."),
                             classifyOnly: true);
+                    }
                 });
             });
         }

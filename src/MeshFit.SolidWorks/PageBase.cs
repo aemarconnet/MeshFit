@@ -128,7 +128,7 @@ namespace MeshFit.SolidWorks
             _settleTimer = new System.Windows.Forms.Timer { Interval = wait };
             _settleTimer.Tick += (s, e) => Guarded.Run(_title + " settled refresh", () =>
             {
-                Guarded.Quiet("_settleTimer?.Stop(); _settleTimer?.Dispose();", () => { _settleTimer?.Stop(); _settleTimer?.Dispose(); });
+                Guarded.Quiet("stopping the refresh timer", () => { _settleTimer?.Stop(); _settleTimer?.Dispose(); });
                 _settleTimer = null;
                 Refresh();
             });

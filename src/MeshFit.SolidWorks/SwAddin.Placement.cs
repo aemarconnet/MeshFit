@@ -78,7 +78,7 @@ namespace MeshFit.SolidWorks
 
         internal sealed class SwProgress : IDisposable
         {
-            private readonly UserProgressBar _bar;
+            private UserProgressBar _bar;
             private readonly int _max;
             public SwProgress(ISldWorks app, string title, int max)
             {
@@ -99,7 +99,7 @@ namespace MeshFit.SolidWorks
                 }
                 catch (Exception ex) { Guarded.Write("progress bar update failed (bar hidden): " + ex.Message); _bar = null; }
             }
-            public void Dispose() { Guarded.Quiet("_bar?.End();", () => { _bar?.End(); }); }
+            public void Dispose() { Guarded.Quiet("ending the progress bar", () => { _bar?.End(); }); }
         }
     }
 }

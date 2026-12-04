@@ -294,7 +294,7 @@ namespace MeshFit.SolidWorks
             if (_disposed) return;
             _disposed = true;
             _session.HoverChanged -= ThrottledRedraw;
-            Guarded.Quiet("_input?.ReleaseHandle();", () => { _input?.ReleaseHandle(); });
+            Guarded.Quiet("releasing the view window hook", () => { _input?.ReleaseHandle(); });
             try
             {
                 _view.BufferSwapNotify -= OnBufferSwap;

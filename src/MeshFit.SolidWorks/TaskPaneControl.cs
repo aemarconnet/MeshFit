@@ -885,7 +885,7 @@ namespace MeshFit.SolidWorks
                 _showCad.Checked = false;
                 _showDeviation.Checked = false;
                 S.ShowCurvature = S.ShowCadDeviation = S.ShowDeviation = false;
-                if (S.ZebraOn) { Guarded.Quiet("_addin.SetZebra(false);", () => { _addin.SetZebra(false); }); }
+                if (S.ZebraOn) { Guarded.Quiet("turning zebra stripes off", () => { _addin.SetZebra(false); }); }
                 UpdateLegendWindow();
                 UpdateLegendVisibility();
                 S.RaiseChanged();

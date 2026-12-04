@@ -134,7 +134,7 @@ namespace MeshFit.SolidWorks
         /// <summary>Opens the MeshFit task pane.</summary>
         internal void ShowTaskPane()
         {
-            Guarded.Quiet("_pane?.ShowView();", () => { _pane?.ShowView(); });
+            Guarded.Quiet("showing the task pane", () => { _pane?.ShowView(); });
         }
 
         internal void SetToolFromPage(PaintTool t) => _control?.SetToolExternal(t);

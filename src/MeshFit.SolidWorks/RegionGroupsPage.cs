@@ -146,7 +146,7 @@ namespace MeshFit.SolidWorks
         protected override void Closed(bool ok)
         {
             _recalcPending = false;
-            Guarded.Quiet("_recalcTimer?.Stop(); _recalcTimer?.Dispose();", () => { _recalcTimer?.Stop(); _recalcTimer?.Dispose(); });
+            Guarded.Quiet("stopping the recalculate timer", () => { _recalcTimer?.Stop(); _recalcTimer?.Dispose(); });
             _recalcTimer = null;
             // Only an explicit ✖ rolls back (Design X's Cancel); Esc or opening another page keeps the regions.
             if (CancelledByUser && S.Regions != null && S.Regions.UndoCount > _startUndo)

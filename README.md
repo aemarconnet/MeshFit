@@ -421,11 +421,10 @@ docs/                    workflow-comparison.html: UI comparison with the establ
 docs/release-notes/      notes for each GitHub release (vX.Y.Z.md)
 docs/handoff/            handoff for developers / AI agents: goals, history, architecture, algorithms,
                          SOLIDWORKS integration, crash safety, process, status and backlog
-tools/                   ApiInspector (SOLIDWORKS interop signatures offline), swhelp.py (API help text),
-                         check_callbacks.py (ribbon / menu callback names)
+tools/                   ApiInspector (SOLIDWORKS interop signatures offline), swhelp.py (API help text)
 AGENTS.md, CLAUDE.md     entry point and hard rules for AI agents working on the code
 src/MeshFit.Cli          net8.0 batch tool
-tests/MeshFit.Core.Tests xUnit tests: fitters on synthetic noisy data, NURBS exactness, IO, painting, IGES
+tests/MeshFit.Core.Tests xUnit tests: fitters on synthetic noisy data, NURBS exactness, IO, painting, IGES, ribbon callbacks
 ```
 
 Run the tests with `dotnet test`.

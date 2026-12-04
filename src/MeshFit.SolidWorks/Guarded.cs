@@ -30,6 +30,17 @@ namespace MeshFit.SolidWorks
             catch (Exception ex) { Report(where, ex); }
         }
 
+        /// <summary>
+        /// For best-effort steps whose failure doesn't matter to the user (naming a feature, status bar text,
+        /// disposing a timer): the exception is not shown, but it is written to the log so it isn't lost.
+        /// </summary>
+        [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
+        public static void Quiet(string where, Action a)
+        {
+            try { a(); }
+            catch (Exception ex) { Write($"ignored in {where}: {ex.GetType().Name}: {ex.Message}"); }
+        }
+
         public static void Report(string where, Exception ex)
         {
             Write($"ERROR in {where}: {ex}");

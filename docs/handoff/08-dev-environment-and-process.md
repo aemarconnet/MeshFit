@@ -13,7 +13,6 @@ export PATH=$HOME/.dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 dotnet test tests/MeshFit.Core.Tests -c Release        # about 85 tests, under a minute
 dotnet build src/MeshFit.SolidWorks -c Release         # add-in (net48 x64)
 dotnet build src/MeshFit.Cli -c Release                # CLI
-python3 tools/check_callbacks.py                       # every ribbon/menu command has its callbacks
 dotnet run --project tools/ApiInspector -- IPropertyManagerPageListbox          # API members
 dotnet run --project tools/ApiInspector -- swNumberboxUnitType_e                # enum values
 python3 tools/swhelp.py IModelDoc2~SketchAddConstraints                         # API help text (network)
@@ -27,7 +26,7 @@ SOLIDWORKS install.
 1. `dotnet test` is green.
 2. `dotnet build src/MeshFit.SolidWorks` has no errors (warnings are acceptable but keep them
    at 0 if you can).
-3. `python3 tools/check_callbacks.py` passes.
+3. (The ribbon/menu callback check is now the `AddinCallbackTests` test, part of step 1.)
 4. Re-read your diff with the crash-safety checklist (document 07).
 5. Update `README.md` (user manual) when behaviour changes, and these handoff docs when the
    architecture or status changes.
@@ -121,7 +120,7 @@ When you hand over a build, tell the user exactly:
   2. route it in `TaskPaneControl.Execute`;
   3. add it to the `RibbonCommands` table and/or `MenuItems` with an icon (`CommandIcons.Render`);
   4. regenerate or add the `OnMenu*`, `OnRibbonEnable*` and `OnMenuEnable*` methods;
-  5. run `check_callbacks.py`;
+  5. run the tests (they include the callback check);
   6. give it a tooltip.
 - New PropertyManager pages: derive from `PageBase`, use its helpers, register them in
   `SwAddin.Page.cs`, and open them with `ShowPage`.

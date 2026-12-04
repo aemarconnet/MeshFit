@@ -128,13 +128,13 @@ namespace MeshFit.SolidWorks
         /// <summary>Mirrors MeshFit messages in the SOLIDWORKS status bar (visible even when the task pane is closed).</summary>
         internal void StatusBar(string msg)
         {
-            try { ((IFrame)_app?.Frame())?.SetStatusBarText("MeshFit: " + msg); } catch { }
+            Guarded.Quiet("status bar text", () => { ((IFrame)_app?.Frame())?.SetStatusBarText("MeshFit: " + msg); });
         }
 
         /// <summary>Opens the MeshFit task pane.</summary>
         internal void ShowTaskPane()
         {
-            try { _pane?.ShowView(); } catch { }
+            Guarded.Quiet("_pane?.ShowView();", () => { _pane?.ShowView(); });
         }
 
         internal void SetToolFromPage(PaintTool t) => _control?.SetToolExternal(t);

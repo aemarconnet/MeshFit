@@ -294,7 +294,7 @@ namespace MeshFit.SolidWorks
             if (_disposed) return;
             _disposed = true;
             _session.HoverChanged -= ThrottledRedraw;
-            try { _input?.ReleaseHandle(); } catch { }
+            Guarded.Quiet("_input?.ReleaseHandle();", () => { _input?.ReleaseHandle(); });
             try
             {
                 _view.BufferSwapNotify -= OnBufferSwap;
@@ -381,7 +381,7 @@ namespace MeshFit.SolidWorks
                 catch (Exception ex)
                 {
                     Guarded.Report($"SOLIDWORKS view message 0x{m.Msg:X4}", ex);
-                    try { _h._session.Say("SOLIDWORKS raised an error handling that click (logged). Save your work."); } catch { }
+                    Guarded.Quiet("status message", () => { _h._session.Say("SOLIDWORKS raised an error handling that click (logged). Save your work."); });
                 }
             }
 

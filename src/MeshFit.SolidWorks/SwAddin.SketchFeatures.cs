@@ -173,7 +173,7 @@ namespace MeshFit.SolidWorks
             sm.AddToDB = addToDb;
             sm.Insert3DSketch(true);
             var helper = doc.FeatureByPositionReverse(0) as Feature;
-            try { helper.Name = name + " points"; } catch { }
+            Guarded.Quiet("naming a feature", () => { helper.Name = name + " points"; });
 
             doc.ClearSelection2(true);
             var sel = (ISelectionMgr)doc.SelectionManager;
@@ -187,7 +187,7 @@ namespace MeshFit.SolidWorks
             int c = (int)swRefPlaneReferenceConstraints_e.swRefPlaneReferenceConstraint_Coincident;
             var plane = doc.FeatureManager.InsertRefPlane(c, 0, c, 0, c, 0) as Feature;
             if (plane == null) throw new InvalidOperationException("SOLIDWORKS could not create the sketch plane.");
-            try { plane.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { plane.Name = name; });
             doc.ClearSelection2(true);
             return plane;
         }
@@ -209,7 +209,7 @@ namespace MeshFit.SolidWorks
                 if (plane == null) continue;
                 if (TryGetPlane(plane, out var fr, out _, out _) && Math.Abs(fr.Origin.Dot(n) - d) < 1e-6)
                 {
-                    try { plane.Name = name; } catch { }
+                    Guarded.Quiet("naming a feature", () => { plane.Name = name; });
                     return plane;
                 }
                 DeleteFeature(doc, plane);
@@ -296,7 +296,7 @@ namespace MeshFit.SolidWorks
                 sm.InsertSketch(true);
             }
             var feat = doc.FeatureByPositionReverse(0) as Feature;
-            try { feat.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { feat.Name = name; });
             return feat;
         }
 
@@ -329,7 +329,7 @@ namespace MeshFit.SolidWorks
 
         private string Finish(IModelDoc2 doc, Feature feat, Region r, string name, string what)
         {
-            try { feat.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { feat.Name = name; });
             r.FeatureName = feat.Name;
             r.SurfaceHidden = false;
             doc.ClearSelection2(true);

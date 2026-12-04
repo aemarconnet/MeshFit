@@ -109,7 +109,7 @@ namespace MeshFit.SolidWorks
                 // SOLIDWORKS faulted inside a control call: stop touching this page's controls until it reopens.
                 _controlsFailed = true;
                 Guarded.Report($"{_title} refresh (page controls switched off)", ex);
-                try { S.Say($"{_title}: SOLIDWORKS failed updating the page; close and reopen it. Details in the MeshFit log."); } catch { }
+                Guarded.Quiet("status message", () => { S.Say($"{_title}: SOLIDWORKS failed updating the page; close and reopen it. Details in the MeshFit log."); });
             }
             catch (Exception ex) { Guarded.Write($"{_title} refresh: {ex.Message}"); }
             finally { Updating = false; }
@@ -128,7 +128,7 @@ namespace MeshFit.SolidWorks
             _settleTimer = new System.Windows.Forms.Timer { Interval = wait };
             _settleTimer.Tick += (s, e) => Guarded.Run(_title + " settled refresh", () =>
             {
-                try { _settleTimer?.Stop(); _settleTimer?.Dispose(); } catch { }
+                Guarded.Quiet("_settleTimer?.Stop(); _settleTimer?.Dispose();", () => { _settleTimer?.Stop(); _settleTimer?.Dispose(); });
                 _settleTimer = null;
                 Refresh();
             });

@@ -97,9 +97,9 @@ namespace MeshFit.SolidWorks
                     if (title != null) _bar.UpdateTitle(title);
                     _bar.UpdateProgress(Math.Min(_max, value));
                 }
-                catch { }
+                catch (Exception ex) { Guarded.Write("progress bar update failed (bar hidden): " + ex.Message); _bar = null; }
             }
-            public void Dispose() { try { _bar?.End(); } catch { } }
+            public void Dispose() { Guarded.Quiet("_bar?.End();", () => { _bar?.End(); }); }
         }
     }
 }

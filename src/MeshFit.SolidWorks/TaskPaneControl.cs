@@ -463,7 +463,7 @@ namespace MeshFit.SolidWorks
             var regPage = _tabs.TabPages[1];
             _tabs.TabPages.Remove(regPage);
             _tabs.TabPages.Insert(0, regPage);
-            try { _tabs.SelectedIndex = Math.Max(0, Math.Min(_tabs.TabCount - 1, LastTab)); } catch { }
+            Guarded.Quiet("restoring the task pane tab", () => { _tabs.SelectedIndex = Math.Max(0, Math.Min(_tabs.TabCount - 1, LastTab)); });
             _tabs.SelectedIndexChanged += (s, e) => Safe(() => LastTab = _tabs.SelectedIndex);
         }
 
@@ -885,7 +885,7 @@ namespace MeshFit.SolidWorks
                 _showCad.Checked = false;
                 _showDeviation.Checked = false;
                 S.ShowCurvature = S.ShowCadDeviation = S.ShowDeviation = false;
-                if (S.ZebraOn) { try { _addin.SetZebra(false); } catch { } }
+                if (S.ZebraOn) { Guarded.Quiet("_addin.SetZebra(false);", () => { _addin.SetZebra(false); }); }
                 UpdateLegendWindow();
                 UpdateLegendVisibility();
                 S.RaiseChanged();

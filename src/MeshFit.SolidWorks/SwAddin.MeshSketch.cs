@@ -182,7 +182,7 @@ namespace MeshFit.SolidWorks
                 sm.InsertSketch(true);
             }
             var feat = doc.FeatureByPositionReverse(0) as Feature;
-            try { if (feat != null) feat.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { if (feat != null) feat.Name = name; });
             doc.GraphicsRedraw2();
             return $"{name}: {segments} curve(s) from {res.Loops.Count} section(s)" +
                    (relations ? $", {added} relation(s)" : "") + ". Extrude, revolve or cut it with SOLIDWORKS's own commands.";

@@ -83,7 +83,7 @@ namespace MeshFit.SolidWorks
             if (!line.Select4(false, null)) throw new InvalidOperationException("Could not select the axis line.");
             if (!doc.InsertAxis2(true)) throw new InvalidOperationException("SOLIDWORKS could not create the reference axis.");
             var axis = doc.FeatureByPositionReverse(0) as Feature;
-            try { if (axis != null) axis.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { if (axis != null) axis.Name = name; });
 
             // The axis carries the design intent; hide its helper sketch so only the axis shows.
             try
@@ -107,7 +107,7 @@ namespace MeshFit.SolidWorks
             try { sm.CreatePoint(item.Origin.X, item.Origin.Y, item.Origin.Z); }
             finally { sm.AddToDB = addToDb; sm.Insert3DSketch(true); }
             var sketch = doc.FeatureByPositionReverse(0) as Feature;
-            try { if (sketch != null) sketch.Name = name; } catch { }
+            Guarded.Quiet("naming a feature", () => { if (sketch != null) sketch.Name = name; });
             doc.ClearSelection2(true);
             return $"created centre point sketch '{sketch?.Name ?? name}'";
         }

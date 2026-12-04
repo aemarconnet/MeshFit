@@ -48,7 +48,8 @@ namespace MeshFit.Core.Selection
         private sealed class UndoRecord
         {
             public string Label;
-            public List<(int tri, int before, int after)> Changes;
+            /// <summary>Triangle changes in order (parallel arrays; plain loops, no LINQ, so 10M+ triangle steps stay fast).</summary>
+            public int[] Tris, Before, After;
             /// <summary>Regions deleted by this step (restored on undo) with their list positions.</summary>
             public List<(Region region, int index)> Removed;
             /// <summary>Regions created inside this step (removed on undo).</summary>
@@ -136,14 +137,23 @@ namespace MeshFit.Core.Selection
             var rec = new UndoRecord
             {
                 Label = _strokeLabel ?? "Paint",
-                Changes = _stroke.Where(s => _owner[s.tri] != s.before).Select(s => (s.tri, s.before, _owner[s.tri])).ToList(),
                 Removed = new List<(Region, int)>(_strokeRemoved),
                 Added = new List<Region>(_strokeAdded)
             };
+            int n = 0;
+            var tris = new int[_stroke.Count];
+            var before = new int[_stroke.Count];
+            foreach (var s in _stroke)
+                if (_owner[s.tri] != s.before) { tris[n] = s.tri; before[n] = s.before; n++; }
+            Array.Resize(ref tris, n);
+            Array.Resize(ref before, n);
+            var after = new int[n];
+            for (int i = 0; i < n; i++) after[i] = _owner[tris[i]];
+            rec.Tris = tris; rec.Before = before; rec.After = after;
             _stroke = null;
             _strokeRemoved.Clear();
             _strokeAdded.Clear();
-            if (rec.Changes.Count > 0 || rec.Removed.Count > 0 || rec.Added.Count > 0) { _undo.Push(rec); _redo.Clear(); }
+            if (rec.Tris.Length > 0 || rec.Removed.Count > 0 || rec.Added.Count > 0) { _undo.Push(rec); _redo.Clear(); }
             UpdateCounts();
             OnChanged();
         }
@@ -171,7 +181,7 @@ namespace MeshFit.Core.Selection
             var rec = _undo.Pop();
             for (int i = rec.Removed.Count - 1; i >= 0; i--)
                 _regions.Insert(Math.Min(rec.Removed[i].index, _regions.Count), rec.Removed[i].region);
-            for (int i = rec.Changes.Count - 1; i >= 0; i--) _owner[rec.Changes[i].tri] = rec.Changes[i].before;
+            for (int i = rec.Tris.Length - 1; i >= 0; i--) _owner[rec.Tris[i]] = rec.Before[i];
             foreach (var r in rec.Added) _regions.Remove(r);
             _redo.Push(rec);
             UpdateCounts(); OnChanged();
@@ -182,7 +192,7 @@ namespace MeshFit.Core.Selection
             if (_redo.Count == 0) return;
             var rec = _redo.Pop();
             foreach (var r in rec.Added) if (!_regions.Contains(r)) _regions.Add(r);
-            foreach (var r in rec.Changes) _owner[r.tri] = r.after;
+            for (int i = 0; i < rec.Tris.Length; i++) _owner[rec.Tris[i]] = rec.After[i];
             foreach (var (region, _) in rec.Removed) _regions.Remove(region);
             _undo.Push(rec);
             UpdateCounts(); OnChanged();
@@ -190,9 +200,15 @@ namespace MeshFit.Core.Selection
 
         public void UpdateCounts()
         {
-            var counts = new Dictionary<int, int>();
-            foreach (int o in _owner) if (o != None) counts[o] = counts.TryGetValue(o, out int c) ? c + 1 : 1;
-            foreach (var r in _regions) r.TriangleCount = counts.TryGetValue(r.Id, out int c) ? c : 0;
+            // Array, not a dictionary: this runs after every step, over every triangle (11M on big scans).
+            var counts = new int[_nextId + 1];
+            foreach (int o in _owner)
+            {
+                if (o < 0) continue;
+                if (o >= counts.Length) Array.Resize(ref counts, o + 1);
+                counts[o]++;
+            }
+            foreach (var r in _regions) r.TriangleCount = r.Id >= 0 && r.Id < counts.Length ? counts[r.Id] : 0;
         }
 
         public void OnChanged() => Changed?.Invoke(this, EventArgs.Empty);

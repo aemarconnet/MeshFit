@@ -37,7 +37,6 @@ namespace MeshFit.SolidWorks
         private readonly Dictionary<Id, PropertyManagerPageOption> _tools = new Dictionary<Id, PropertyManagerPageOption>();
         private PropertyManagerPageCheckbox _remove, _stopFillets, _activeOnly, _regionColors, _curvature;
         private PropertyManagerPageNumberbox _diameter, _floodAngle, _blend, _tol;
-        private PropertyManagerPageLabel _active;
 
         internal SelectionPage(SwAddin addin) : base(addin, "Selection Tools") { }
 
@@ -62,8 +61,7 @@ namespace MeshFit.SolidWorks
             _activeOnly = Check(gs, (int)Id.ActiveOnly, "Only affect the active region", "Adding never takes triangles from other regions");
 
             var gr = Group((int)Id.GReg, "Region");
-            _active = Label(gr, (int)Id.Active, "", "The region the tools paint into");
-            Button(gr, (int)Id.Clear, "Clear selection (Esc)", "Unselect every triangle of the active region (Undo restores it)");
+            Button(gr, (int)Id.Clear, "Unpaint active region (Esc)", "Removes every triangle from the active region, so the region disappears (Undo restores it). To only unpick regions, use Region Groups");
             Button(gr, (int)Id.New, "New region", "Start the next region");
             Button(gr, (int)Id.Extend, "Extend to similar", "Fit the active region and grow it over every connected triangle on the same surface (Esc cancels)");
             Button(gr, (int)Id.Enlarge, "Enlarge", "Add one ring of triangles around the active region");
@@ -78,7 +76,9 @@ namespace MeshFit.SolidWorks
 
         protected override void RefreshControls()
         {
-            Message("Select on the scan with the chosen mode. Esc clears the selection; Esc again (or ✔) ends the selection tool.");
+            var a = S.ActiveRegion;
+            Message((a == null ? "No active region. " : "Painting into: " + a.Name + ". ") +
+                    "Select on the scan with the chosen mode. Esc unpaints the active region; Esc again (or ✔) ends the selection tool.");
             foreach (var (id, tool, _, _) in Tools) if (_tools.TryGetValue(id, out var o)) SetChecked(o, S.Tool == tool);
             SetChecked(_remove, S.RemoveMode);
             SetValue(_diameter, S.BrushRadius * 2);
@@ -87,8 +87,6 @@ namespace MeshFit.SolidWorks
             SetValue(_blend, S.BlendRadius);
             SetValue(_tol, S.FitOptions.Tolerance);
             SetChecked(_activeOnly, S.ActiveRegionOnly);
-            var a = S.ActiveRegion;
-            SetCaption(_active, a == null ? "No active region" : "Active: " + a.Name);   // no triangle count: one write per region, not per brush dab
             SetChecked(_regionColors, S.ShowRegions);
             SetChecked(_curvature, S.ShowCurvature);
         }

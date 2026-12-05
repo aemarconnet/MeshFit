@@ -100,6 +100,27 @@ namespace MeshFit.SolidWorks
             });
         }
 
+        /// <summary>Moves every triangle of <paramref name="others"/> into <paramref name="target"/> (one undo step).</summary>
+        internal void MergeRegions(Region target, List<Region> others)
+        {
+            Guard(() =>
+            {
+                others = others?.Where(o => o != null && o != target).ToList();
+                if (target == null || others == null || others.Count == 0) return;
+                S.Regions.BeginStroke($"Merge {others.Count + 1} regions into {target.Name}");
+                foreach (var other in others)
+                {
+                    foreach (int t in S.Regions.TriangleListOf(other.Id)) S.Regions.Assign(t, target.Id);
+                    S.Regions.RemoveRegion(other);
+                }
+                S.Regions.EndStroke();
+                target.Fit = null;
+                S.ActiveRegion = target;
+                S.RaiseChanged();
+                SetStatus($"Merged {others.Count + 1} regions into '{target.Name}'. Undo splits them again.");
+            });
+        }
+
         internal void MergeInto(Region target, Region other)
         {
             Guard(() =>
@@ -120,13 +141,13 @@ namespace MeshFit.SolidWorks
 
         /// <summary>Fits (primitives / Mesh Fit) or traces the profile (extrusion / revolution) and reports the result.</summary>
         internal void WizardPreview(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done,
-                                    SwAddin.SketchPlaneChoice sketchOn = null)
+                                    SwAddin.SketchPlaneChoice sketchOn = null, Vec3? direction = null)
         {
             Guard(() =>
             {
                 if (kind == WizardKind.Extrusion || kind == WizardKind.Revolution)
                 {
-                    PreviewProfile(kind == WizardKind.Revolution, regions, done, sketchOn);
+                    PreviewProfile(kind == WizardKind.Revolution, regions, done, sketchOn, direction);
                     return;
                 }
                 foreach (var r in regions) { r.Request = request; r.Fit = null; }
@@ -142,14 +163,14 @@ namespace MeshFit.SolidWorks
 
         /// <summary>Creates the SOLIDWORKS features for the wizard's regions.</summary>
         internal void WizardCreate(WizardKind kind, List<Region> regions, FitRequest request, Action<string> done,
-                                   SwAddin.SketchPlaneChoice sketchOn = null, PrimitiveOutput output = PrimitiveOutput.Surface)
+                                   SwAddin.SketchPlaneChoice sketchOn = null, PrimitiveOutput output = PrimitiveOutput.Surface, Vec3? direction = null)
         {
             Guard(() =>
             {
                 if (kind == WizardKind.Extrusion || kind == WizardKind.Revolution)
                 {
                     CreateSketched(kind == WizardKind.Revolution, autoNext: false,
-                        finished: ok => done?.Invoke(ok ? _status.Text : "Not created: " + _status.Text), regions: regions, sketchOn: sketchOn);
+                        finished: ok => done?.Invoke(ok ? _status.Text : "Not created: " + _status.Text), regions: regions, sketchOn: sketchOn, direction: direction);
                     return;
                 }
                 foreach (var r in regions.Where(r => r.Request != request || r.Fit == null)) { r.Request = request; r.Fit = null; }
@@ -187,11 +208,18 @@ namespace MeshFit.SolidWorks
         private SketchProfile _previewProfile;
         private string _previewKey;
 
-        /// <summary>Everything the profile depends on: kind, regions' triangles, tolerance, snap angle and margin.</summary>
-        private string ProfileKey(bool revolve, List<int> tris) =>
-            ProfilePreview.Key(revolve, tris, S.FitOptions.Tolerance, (double)_snapDeg.Value, S.ExtentMargin, S.Mesh?.TriangleCount ?? 0);
+        /// <summary>The direction of the last extrusion preview (what "Try another direction" moves away from).</summary>
+        internal Vec3? LastExtrusionDirection => (_previewProfile as ExtrusionProfile)?.Direction;
 
-        private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done, SwAddin.SketchPlaneChoice sketchOn)
+        /// <summary>Everything the profile depends on: kind, regions' triangles, tolerance, snap angle and margin.</summary>
+        private string ProfileKey(bool revolve, List<int> tris, Vec3? direction = null) =>
+            ProfilePreview.Key(revolve, tris, S.FitOptions.Tolerance, (double)_snapDeg.Value, S.ExtentMargin, S.Mesh?.TriangleCount ?? 0) +
+            (direction.HasValue && !revolve ? "|dir=" + DirText(direction.Value) : "");
+
+        /// <summary>"(0.000, 0.707, 0.707)": a direction for the wizard message and the log.</summary>
+        internal static string DirText(Vec3 d) => string.Format(CultureInfo.InvariantCulture, "({0:0.###}, {1:0.###}, {2:0.###})", d.X, d.Y, d.Z);
+
+        private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done, SwAddin.SketchPlaneChoice sketchOn, Vec3? direction = null)
         {
             if (!NeedMesh() || regions.Count == 0) return;
             ApplyFitSettings();
@@ -199,7 +227,7 @@ namespace MeshFit.SolidWorks
             double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value, margin = S.ExtentMargin;
             var hint = regions[0].Fit?.Surface;
             var mesh = S.Mesh;
-            string key = ProfileKey(revolve, tris);
+            string key = ProfileKey(revolve, tris, direction);
             SketchProfile prof = null;
             Run(() =>
             {
@@ -207,7 +235,7 @@ namespace MeshFit.SolidWorks
                 Guarded.Step($"Profile preview: {(revolve ? "revolution" : "extrusion")} of {tris.Count:N0} triangles");
                 prof = revolve
                     ? (SketchProfile)SketchProfiles.Revolution(mesh, tris, tol, hint, 2, snap)
-                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap);
+                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap, direction);
                 Guarded.Step("Profile preview: " + prof.Describe(1000, "mm") + (prof.FallbackReason == null ? "" : " — FALLBACK fitter: " + prof.FallbackReason));
                 return "Profile: " + prof.Describe(1000, "mm");
             }, background: true, title: revolve ? "Revolution Wizard preview" : "Extrusion Wizard preview", then: () =>
@@ -215,7 +243,8 @@ namespace MeshFit.SolidWorks
                 _previewProfile = prof;
                 _previewKey = key;
                 ShowProfilePreview(prof, sketchOn);
-                done?.Invoke(ProfileReport(prof, tol));
+                done?.Invoke((prof is ExtrusionProfile ep ? $"Direction {DirText(ep.Direction)}{(direction.HasValue ? " (yours)" : " (found)")}, normals off by {Math.Asin(Math.Min(1, ep.DirectionResidual)) * 180 / Math.PI:0.#}°\n" : "") +
+                             ProfileReport(prof, tol));
             });
         }
 

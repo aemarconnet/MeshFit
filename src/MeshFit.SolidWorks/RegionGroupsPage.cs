@@ -24,18 +24,12 @@ namespace MeshFit.SolidWorks
             GRegions = 20, List, Summary, NameLbl, Name, MergeLbl, MergeWith, Merge, Clear, New, Delete, Enlarge, Shrink, FillIslands, CleanUp, Extend,
             GSelect = 50, OptFlood, OptBrush, OptRect, OptFree, OptFillet, OptShell, OptPick, Remove, DiaLbl, Diameter, FloodLbl, FloodAngle,
             GDisplay = 80, ShowDeviation, ShowCurvature, ShowPreview, ShowMesh,
+            GMerge = 100, MergePick, MergeDo, MergeClear,
         }
 
         private PropertyManagerPageNumberbox _angle, _blend, _minSize, _diameter, _floodAngle;
         private PropertyManagerPageCheckbox _classify, _remove, _showDev, _showCurv, _showPrev, _showMesh;
-        private PropertyManagerPageListbox _list;
-        private PropertyManagerPageLabel _summary;
-        private PropertyManagerPageTextbox _name;
-        private PropertyManagerPageCombobox _mergeWith;
         private readonly Dictionary<Id, PropertyManagerPageOption> _tools = new Dictionary<Id, PropertyManagerPageOption>();
-        private string[] _shownList, _shownMerge;
-        private List<Region> _mergeCandidates = new List<Region>();
-        private int _mergeIndex = -1;
 
         private double _angleDeg = 20;
         private int _minTriangles = 200;
@@ -60,8 +54,6 @@ namespace MeshFit.SolidWorks
 
         protected override void Build()
         {
-            // Fresh controls are empty: whatever the old page showed must be written again.
-            _shownList = _shownMerge = null;
             var gs = Group((int)Id.GSegment, "Auto Segment");
             _angle = Number(gs, (int)Id.AngleLbl, (int)Id.Angle, "Crease angle", "Regions split where neighbouring triangles turn sharper than this",
                 swNumberboxUnitType_e.swNumberBox_Angle, Math.PI / 180, Math.PI / 2, Math.PI / 180);
@@ -73,17 +65,16 @@ namespace MeshFit.SolidWorks
             _classify = Check(gs, (int)Id.Classify, "Also fit every group (slower)", "Off: Auto Segment only splits the scan into groups. On: each group is also fitted so the list shows plane, cylinder, cone …");
             Button(gs, (int)Id.AutoSegment, "Auto Segment the rest", "Split only the unassigned part of the scan into regions (existing groups stay)");
 
+            // The page shows no region list: SOLIDWORKS 2026 faulted refilling it. The task pane lists the regions,
+            // and the message at the top of this page names the active region and the totals.
+            var gm = Group((int)Id.GMerge, "Merge Regions");
+            Button(gm, (int)Id.MergePick, "Pick regions to merge", "Then click regions in the view: each click adds or removes one (cyan). The active region is picked first");
+            Button(gm, (int)Id.MergeDo, "Merge picked regions", "Join every picked region into one (the biggest keeps its name). Undo splits them again");
+            Button(gm, (int)Id.MergeClear, "Clear picked regions", "Unpick every region; nothing is deleted or changed");
+
             var gr = Group((int)Id.GRegions, "Regions");
-            _list = List(gr, (int)Id.List, "Every region: ✔ feature created, ○ fitted within tolerance, ⚠ outside tolerance, · not fitted. Click to make it active.", 140);
-            _summary = Label(gr, (int)Id.Summary, "", "Totals");
-            Label(gr, (int)Id.NameLbl, "Name");
-            _name = Add<PropertyManagerPageTextbox>(gr, (int)Id.Name, swPropertyManagerPageControlType_e.swControlType_Textbox, "", "Rename the active region");
-            Label(gr, (int)Id.MergeLbl, "Merge with");
-            _mergeWith = Add<PropertyManagerPageCombobox>(gr, (int)Id.MergeWith, swPropertyManagerPageControlType_e.swControlType_Combobox, "", "Region to merge into the active one");
-            Button(gr, (int)Id.Merge, "Merge", "Move every triangle of the chosen region into the active region");
             Button(gr, (int)Id.New, "Insert region", "Start a new empty region; paint it with a selection mode");
-            Button(gr, (int)Id.Clear, "Clear selection", "Unselect every triangle of the active region (Delete key in the view)");
-            Button(gr, (int)Id.Delete, "Delete region", "Delete the active region");
+            Button(gr, (int)Id.Delete, "Delete region", "Delete the active region; its triangles become unassigned (Undo restores it)");
             Button(gr, (int)Id.Extend, "Extend to similar", "Fit the active region and grow it over every connected triangle on the same surface (Esc cancels)");
             Button(gr, (int)Id.Enlarge, "Enlarge", "Add one ring of triangles around the active region");
             Button(gr, (int)Id.Shrink, "Shrink", "Remove the outer ring of triangles");
@@ -130,8 +121,50 @@ namespace MeshFit.SolidWorks
         private void SettingChanged(string what) =>
             S.Say(what + ". Click 'Recalculate with these settings' to split the scan again.");
 
+        // ------------------------------------------------------------------ merge regions
+
+        private void StartMergePick()
+        {
+            S.MergeRegions.Clear();
+            if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) S.MergeRegions.Add(S.ActiveRegion.Id);
+            S.MergePicking = true;
+            S.PickHandler = ToggleMerge;
+            Addin.SetToolFromPage(PaintTool.PickRegion);
+            S.RaiseChanged();
+            S.Say("Click the regions to merge (click again to unpick), then 'Merge picked regions'.");
+        }
+
+        private bool ToggleMerge(Region r)
+        {
+            if (!S.MergeRegions.Remove(r.Id)) S.MergeRegions.Add(r.Id);
+            S.RaiseChanged();
+            S.Say($"{S.MergeRegions.Count} region(s) picked to merge.");
+            return true;
+        }
+
+        private void EndMergePick()
+        {
+            bool was = S.MergePicking;
+            S.MergePicking = false;
+            S.MergeRegions.Clear();
+            if (S.PickHandler == ToggleMerge) S.PickHandler = null;
+            if (was) S.RaiseChanged();
+        }
+
+        private void MergePicked()
+        {
+            var picked = S.Regions == null ? new List<Region>() :
+                S.MergeRegions.Select(id => S.Regions.Find(id)).Where(r => r != null && r.TriangleCount > 0).ToList();
+            if (picked.Count < 2) { S.Say("Pick at least two regions first ('Pick regions to merge', then click them in the view)."); return; }
+            var target = picked.OrderByDescending(r => r.TriangleCount).First();
+            Addin.Control?.MergeRegions(target, picked.Where(r => r != target).ToList());
+            EndMergePick();
+            S.Say($"Merged {picked.Count} regions into '{target.Name}'. Undo splits them again.");
+        }
+
         protected override void Closed(bool ok)
         {
+            EndMergePick();
             // Only an explicit ✖ rolls back (Design X's Cancel); Esc or opening another page keeps the regions.
             if (CancelledByUser && S.Regions != null && S.Regions.UndoCount > _startUndo)
             {
@@ -146,33 +179,16 @@ namespace MeshFit.SolidWorks
         {
             var regions = S.Regions?.Regions.ToList() ?? new List<Region>();
             double tol = S.FitOptions.Tolerance;
-            Message(regions.All(r => r.TriangleCount == 0)
+            int painted = regions.Count(r => r.TriangleCount > 0), fitted = regions.Count(r => r.Fit != null);
+            int bad = regions.Count(r => r.Fit?.Surface != null && r.Fit.Stats.P95 > tol);
+            string totals = $"{painted} regions · {fitted} classified · {regions.Count(r => r.FeatureName != null)} built" + (bad > 0 ? $" · {bad} ⚠" : "");
+            string active = S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0 ? "\nActive: " + RegionLine(S.ActiveRegion, tol) : "";
+            string merge = S.MergePicking ? $"\nMerge: {S.MergeRegions.Count} region(s) picked (cyan). Click regions to add or remove them." : "";
+            Message(painted == 0
                 ? (S.Curvature == null
                     ? "The curvature analysis is still running. Click 'Recalculate with these settings' now to split at creases only, or wait to split at fillets too."
                     : "Set the crease angle, fillet radius and smallest region, then click 'Recalculate with these settings'.")
-                : "Click a region (Pick Region) or a line in the list to make it active; fix it with a selection mode. ✔ keeps the regions, ✖ undoes this session's changes.");
-            SetItems(_list, regions.Select(r => RegionLine(r, tol)).ToArray(), ref _shownList);
-            int idx = regions.IndexOf(S.ActiveRegion);
-            if (idx >= 0) SetListSelection(_list, (short)idx);
-            if (_summary != null)
-            {
-                int painted = regions.Count(r => r.TriangleCount > 0), fitted = regions.Count(r => r.Fit != null);
-                int bad = regions.Count(r => r.Fit?.Surface != null && r.Fit.Stats.P95 > tol);
-                SetCaption(_summary, $"{painted} regions · {fitted} classified · {regions.Count(r => r.FeatureName != null)} built" + (bad > 0 ? $" · {bad} ⚠" : ""));
-            }
-            if (S.ActiveRegion != null) SetText(_name, S.ActiveRegion.Name);
-            _mergeCandidates = regions.Where(r => r != S.ActiveRegion && r.TriangleCount > 0).ToList();
-            if (_mergeWith != null)
-            {
-                var names = _mergeCandidates.Select(r => r.Name).ToArray();
-                if (_shownMerge == null || !names.SequenceEqual(_shownMerge))
-                {
-                    _mergeWith.Clear();
-                    if (names.Length > 0) _mergeWith.AddItems(names);
-                    _shownMerge = names;
-                    _mergeIndex = -1;
-                }
-            }
+                : totals + active + merge + "\nPick Region makes a region active; fix it with a selection mode. ✔ keeps the regions, ✖ undoes this session's changes.");
             SetValue(_angle, _angleDeg * Math.PI / 180);
             SetValue(_blend, S.BlendRadius);
             SetValue(_minSize, _minTriangles);
@@ -196,13 +212,10 @@ namespace MeshFit.SolidWorks
             {
                 case Id.AutoSegment: RunAutoSegment(); break;
                 case Id.Resegment: Recalculate(); break;
-                case Id.Merge:
-                    if (_mergeIndex >= 0 && _mergeIndex < _mergeCandidates.Count && S.ActiveRegion != null)
-                        Addin.Control?.MergeInto(S.ActiveRegion, _mergeCandidates[_mergeIndex]);
-                    else S.Say("Choose the region to merge in the 'Merge with' list first.");
-                    break;
+                case Id.MergePick: StartMergePick(); break;
+                case Id.MergeDo: MergePicked(); break;
+                case Id.MergeClear: S.MergeRegions.Clear(); S.RaiseChanged(); S.Say("No region picked to merge. Nothing was changed."); break;
                 case Id.New: Addin.Do(Cmd.NewRegion); break;
-                case Id.Clear: Addin.Do(Cmd.ClearRegion); break;
                 case Id.Delete: Addin.DeleteActiveRegion(); break;
                 case Id.Extend: Addin.Do(Cmd.FitAndGrow); break;
                 case Id.Enlarge: Addin.Do(Cmd.GrowRing); break;
@@ -243,25 +256,6 @@ namespace MeshFit.SolidWorks
                 case Id.Diameter: Addin.Control?.SetBrushDiameter(value); break;
                 case Id.FloodAngle: Addin.Control?.SetFloodAngle(value * 180 / Math.PI); break;
             }
-        }
-
-        protected override void TextChanged(int id, string text)
-        {
-            if ((Id)id != Id.Name || S.ActiveRegion == null || string.IsNullOrWhiteSpace(text)) return;
-            S.ActiveRegion.Name = text.Trim();
-            S.RaiseChanged();
-        }
-
-        protected override void ListChanged(int id, int item)
-        {
-            if ((Id)id != Id.List || S.Regions == null) return;
-            var regions = S.Regions.Regions.ToList();
-            if (item >= 0 && item < regions.Count && regions[item] != S.ActiveRegion) { S.ActiveRegion = regions[item]; S.RaiseChanged(); }
-        }
-
-        protected override void ComboChanged(int id, int item)
-        {
-            if ((Id)id == Id.MergeWith) _mergeIndex = item;
         }
 
         /// <summary>One list line: "✔ Hood top · Cylinder R25 · 0.042 mm".</summary>

@@ -372,6 +372,12 @@ namespace MeshFit.SolidWorks
                             if (_s.WizardRegions.Contains(o)) { col = Blend(col, 0xFFC82E); a = 235; }
                             else a = 60;
                         }
+                        else if (_s.MergePicking && _s.MergeRegions.Count > 0)
+                        {
+                            // Regions picked for merging light up cyan; the rest step back a little.
+                            if (_s.MergeRegions.Contains(o)) { col = Blend(col, 0x2ED0FF); a = 235; }
+                            else a = 100;
+                        }
                         PutColor(_paintC, i * 3 + k, (byte)(col >> 16), (byte)(col >> 8), (byte)col, a);
                     }
                 }

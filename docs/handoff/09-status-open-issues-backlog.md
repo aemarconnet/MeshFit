@@ -42,6 +42,12 @@ pre-release **v0.2.0** (see `docs/release-notes/v0.2.0.md`).
    MeshFit page was up was ignored by SOLIDWORKS and then stuck "open" forever (Extrusion Wizard behind
    Selection Tools); `ShowPage` now closes the other page first, and a page that never got
    `AfterActivation` is rebuilt on the next click.
+   **Update (later on 2026-12-04):** faults kept coming at any time after the page was up, and a page
+   rebuilt after a fault still delivered none of the user's edits. Pages now write their controls ONLY
+   while being built (`PageBase.CanWrite`); live information (totals, active region, wizard selection
+   and result, merge picks, extrusion direction) goes into the page message (`SetMessage3`, never
+   faulted). Region Groups lost its region list, label and merge combo (the task pane lists regions);
+   merging is a "Merge Regions" group that picks regions in the view (cyan, `Session.MergeRegions`).
 1. **Region creation crash:** the fix is unconfirmed (see above).
 2. **Classification time on huge scans.** Partly fixed (2026-12-03): classifying is off by default, and
    when on, Auto Segment classifies only the 200 biggest regions (`MaxClassifyRegions`); the rest are

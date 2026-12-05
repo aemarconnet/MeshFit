@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using MeshFit.Core.Analysis;
 using MeshFit.Core.Fitting;
+using MeshFit.Core.Geometry;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using Region = MeshFit.Core.Selection.Region;
@@ -30,6 +32,7 @@ namespace MeshFit.SolidWorks
             GPlane = 60, PlaneInfo, PlaneAuto, PlaneAutoCheck,
             GRes = 70, Preview, Result, Live,
             GOut = 80, OutSurface, OutReference, OutBoth,
+            GDir = 90, DirAuto, DirNext, DirX, DirY, DirZ, DirPlane, DirXLbl, DirXv, DirYLbl, DirYv, DirZLbl, DirZv, DirCustom,
         }
 
         private static readonly (Id id, FitRequest req, string text)[] Shapes =
@@ -40,13 +43,17 @@ namespace MeshFit.SolidWorks
         };
 
         private readonly WizardKind _kind;
-        private PropertyManagerPageListbox _list;
-        private PropertyManagerPageLabel _summary, _result;
+        // Extrusion direction: null = automatic (best guess from the normals), otherwise used exactly as given.
+        private Vec3? _direction;
+        private string _directionText = "automatic (best guess)";
+        private List<(Vec3 Direction, double Residual)> _candidates;
+        private string _candidatesFor;
+        private int _candidate = -1;
+        private double _cx, _cy, _cz = 1;
+        private PropertyManagerPageNumberbox _dirX, _dirY, _dirZ;
         private PropertyManagerPageNumberbox _tol, _extend, _snap, _cpu, _cpv, _smooth;
         private PropertyManagerPageCheckbox _clean;
         private readonly Dictionary<Id, PropertyManagerPageOption> _shapes = new Dictionary<Id, PropertyManagerPageOption>();
-        private string[] _shownList;
-        private int _picked = -1;
         private FitRequest _shape = FitRequest.Auto;
         private PrimitiveOutput _output;
         private readonly Dictionary<Id, PropertyManagerPageOption> _outputs = new Dictionary<Id, PropertyManagerPageOption>();
@@ -82,11 +89,8 @@ namespace MeshFit.SolidWorks
         protected override void Build()
         {
             var gs = Group((int)Id.GSel, "Regions");
-            _list = List(gs, (int)Id.List, "Regions this feature is built from. Click regions on the scan to add or remove them.", 90);
-            _summary = Label(gs, (int)Id.Summary, "", "");
             Button(gs, (int)Id.AddActive, "Add active region", "Add the active region (the one being painted) to the selection");
-            Button(gs, (int)Id.RemovePicked, "Remove from list", "Remove the region selected in the list");
-            Button(gs, (int)Id.ClearAll, "Clear", "Remove every region from the selection");
+            Button(gs, (int)Id.ClearAll, "Clear", "Unpick every region of this feature (the regions themselves stay). Click regions on the scan to pick or unpick them; the message above counts them");
 
             if (IsPrimitives)
             {
@@ -126,13 +130,26 @@ namespace MeshFit.SolidWorks
                 var gp = Group((int)Id.GPlane, "Sketch Plane");
                 _planeInfo = Label(gp, (int)Id.PlaneInfo, "", "Where the profile sketch goes");
                 _planeAuto = Check(gp, (int)Id.PlaneAutoCheck, "Automatic plane", "Ignore the plane selected before opening and let MeshFit place the sketch plane");
+
+                // Buttons, not option buttons: the page cannot re-tick options once it is up (SOLIDWORKS 2026), and
+                // clicking an option that already shows ticked sends nothing. The message above names the direction.
+                var gd = Group((int)Id.GDir, "Extrusion Direction");
+                Button(gd, (int)Id.DirNext, "Try another direction", "Step to the next likely direction (principal axes of the surface normals, then X, Y, Z), best fit first");
+                Button(gd, (int)Id.DirAuto, "Automatic", "Let MeshFit find the direction from the surface normals (the default)");
+                Button(gd, (int)Id.DirX, "Along X", "Extrude exactly along the model X axis");
+                Button(gd, (int)Id.DirY, "Along Y", "Extrude exactly along the model Y axis");
+                Button(gd, (int)Id.DirZ, "Along Z", "Extrude exactly along the model Z axis");
+                Button(gd, (int)Id.DirPlane, "Normal to the selected plane", "Extrude square to the plane or planar face selected before the wizard opened");
+                Number(gd, (int)Id.DirXLbl, (int)Id.DirXv, "Custom direction X", "X component of your own direction (any length)", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                Number(gd, (int)Id.DirYLbl, (int)Id.DirYv, "Custom direction Y", "Y component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                var dz = Number(gd, (int)Id.DirZLbl, (int)Id.DirZv, "Custom direction Z", "Z component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                SetValue(dz, _cz);   // still building: the one write allowed
+                Button(gd, (int)Id.DirCustom, "Use custom direction", "Extrude along the X, Y, Z entered above");
             }
 
             var gr = Group((int)Id.GRes, "Result");
             _liveBox = Check(gr, (int)Id.Live, "Live preview", "Fit now and again whenever the regions or options change (Esc cancels a running fit)");
             Button(gr, (int)Id.Preview, "Preview", "Fit now and show the deviation map (Esc cancels)");
-            _result = Label(gr, (int)Id.Result, _resultText, "Fit result");
-            try { if (_result != null) _result.Height = 80; } catch { /* cosmetic */ }
         }
 
         protected override void Opened()
@@ -140,6 +157,7 @@ namespace MeshFit.SolidWorks
             S.WizardRegions.Clear();
             if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) S.WizardRegions.Add(S.ActiveRegion.Id);
             _sketchOn = _selectedPlane = _kind == WizardKind.Extrusion ? Addin.TakeSelectedPlane() : null;
+            _direction = null; _directionText = "automatic (best guess)"; _candidates = null; _candidate = -1;
             S.WizardActive = true;
             S.PickHandler = Toggle;
             // The sketch wizards always show what ✔ will create: the profile is previewed from the start.
@@ -195,7 +213,49 @@ namespace MeshFit.SolidWorks
             if (regions.Count == 0) { _resultText = "Click one or more regions on the scan."; Refresh(); return; }
             _resultText = "Fitting…";
             Refresh();
-            Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); }, _kind == WizardKind.Extrusion ? _sketchOn : null);
+            Addin.Control?.WizardPreview(_kind, regions, Request, text => { _resultText = text; Refresh(); }, _kind == WizardKind.Extrusion ? _sketchOn : null,
+                _kind == WizardKind.Extrusion ? _direction : null);
+        }
+
+        // ------------------------------------------------------------------ extrusion direction
+
+        private void SetDirection(Vec3? d, string text)
+        {
+            if (d.HasValue && !(d.Value.Length > 1e-9)) { S.Say("That direction has no length: enter a custom X, Y, Z that is not all zero."); return; }
+            _direction = d?.Normalized();
+            _directionText = text;
+            Guarded.Write($"{Title}: direction {text}");
+            S.Say("Extrusion direction: " + text + ". The preview updates.");
+            _live = true;   // a direction change is only useful when you see its result
+            Stale();
+            S.RaiseChanged();
+        }
+
+        /// <summary>The next candidate direction that differs from the one in use (cycles; best fit first).</summary>
+        private void NextDirection()
+        {
+            var regions = Selected();
+            if (regions.Count == 0 || S.Mesh == null) { S.Say("Click the regions of the feature first."); return; }
+            var tris = regions.SelectMany(r => S.Regions.TriangleListOf(r.Id)).ToList();
+            string key = tris.Count + ":" + string.Join(",", regions.Select(r => r.Id).OrderBy(i => i));
+            if (_candidates == null || _candidatesFor != key)
+            {
+                _candidates = SketchProfiles.ExtrusionDirections(S.Mesh, tris, Addin.Control?.SnapDegrees ?? 1);
+                _candidatesFor = key;
+                _candidate = -1;
+            }
+            // The direction now in use: the chosen one, or the one the last preview found.
+            Vec3? current = _direction ?? Addin.Control?.LastExtrusionDirection;
+            for (int k = 1; k <= _candidates.Count; k++)
+            {
+                int i = (_candidate + k + _candidates.Count) % _candidates.Count;
+                var (d, res) = _candidates[i];
+                if (current.HasValue && Math.Abs(current.Value.Normalized().Dot(d)) > Math.Cos(2 * Math.PI / 180)) continue;
+                _candidate = i;
+                SetDirection(d, $"guess {i + 1} of {_candidates.Count} {TaskPaneControl.DirText(d)}, normals off by {Math.Asin(Math.Min(1, res)) * 180 / Math.PI:0.#}°");
+                return;
+            }
+            S.Say("No other direction to try for these regions.");
         }
 
         protected override void Closed(bool ok)
@@ -216,11 +276,13 @@ namespace MeshFit.SolidWorks
 
         protected override void RefreshControls()
         {
-            Message(Guide);
             var sel = Selected();
+            // Controls are not rewritten once the page is up (PageBase): the selection and the result show here.
+            Message(Guide + "\n\n" + (sel.Count == 0 ? "No region selected." : $"{sel.Count} region(s), {sel.Sum(r => r.TriangleCount):N0} triangles") +
+                    (_kind == WizardKind.Extrusion ? "\nDirection: " + _directionText +
+                        (_sketchOn != null ? $"\nSketch on '{_sketchOn.Name}'." : "") : "") +
+                    (string.IsNullOrEmpty(_resultText) ? "" : "\n" + _resultText));
             double tol = S.FitOptions.Tolerance;
-            SetItems(_list, sel.Select(r => RegionGroupsPage.RegionLine(r, tol)).ToArray(), ref _shownList);
-            SetCaption(_summary, sel.Count == 0 ? "No region selected." : $"{sel.Count} region(s), {sel.Sum(r => r.TriangleCount):N0} triangles");
             SetValue(_tol, tol);
             SetChecked(_clean, S.Idealize.RoundDimensions || S.Idealize.SnapToAxes);
             SetValue(_extend, S.ExtentMargin * 100);
@@ -239,7 +301,6 @@ namespace MeshFit.SolidWorks
                 "Automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again.");
             SetChecked(_planeAuto, _sketchOn == null);
             SetChecked(_liveBox, _live);
-            SetCaption(_result, _resultText);
         }
 
         private FitRequest Request => _kind == WizardKind.MeshFit ? FitRequest.Freeform : _shape;
@@ -251,11 +312,20 @@ namespace MeshFit.SolidWorks
                 case Id.AddActive:
                     if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) { S.WizardRegions.Add(S.ActiveRegion.Id); Stale(); S.RaiseChanged(); }
                     break;
-                case Id.RemovePicked:
-                    var sel = Selected();
-                    if (_picked >= 0 && _picked < sel.Count) { S.WizardRegions.Remove(sel[_picked].Id); _picked = -1; Stale(); S.RaiseChanged(); }
-                    break;
                 case Id.ClearAll: S.WizardRegions.Clear(); S.ClearSketchPreview(); Stale(); S.RaiseChanged(); break;
+                case Id.DirNext: NextDirection(); break;
+                case Id.DirAuto: _candidate = -1; SetDirection(null, "automatic (best guess)"); break;
+                case Id.DirX: SetDirection(Vec3.UnitX, "along X"); break;
+                case Id.DirY: SetDirection(Vec3.UnitY, "along Y"); break;
+                case Id.DirZ: SetDirection(Vec3.UnitZ, "along Z"); break;
+                case Id.DirPlane:
+                    if (_selectedPlane == null) S.Say("No plane was selected before the wizard opened. Close it, select a plane or planar face, and open it again.");
+                    else SetDirection(_selectedPlane.Frame.ZAxis, $"normal to '{_selectedPlane.Name}' {TaskPaneControl.DirText(_selectedPlane.Frame.ZAxis)}");
+                    break;
+                case Id.DirCustom:
+                    var v = new Vec3(_cx, _cy, _cz);
+                    SetDirection(v, "custom " + TaskPaneControl.DirText(v.Length > 1e-9 ? v.Normalized() : v));
+                    break;
                 case Id.PlaneAuto: _sketchOn = null; Stale(); Refresh(); break;
                 case Id.Preview:
                     if (Selected().Count == 0) { S.Say("Click one or more regions on the scan first."); return; }
@@ -272,7 +342,8 @@ namespace MeshFit.SolidWorks
             var kind = _kind == WizardKind.Reference ? WizardKind.Primitives : _kind;
             var req = Request; var on = _kind == WizardKind.Extrusion ? _sketchOn : null;
             var output = IsPrimitives ? _output : PrimitiveOutput.Surface;
-            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; }, on, output);
+            var dir = _kind == WizardKind.Extrusion ? _direction : null;
+            return () => Addin.Control?.WizardCreate(kind, regions, req, text => { _resultText = text; }, on, output, dir);
         }
 
         protected override void AcceptedWhilePinned()
@@ -329,15 +400,15 @@ namespace MeshFit.SolidWorks
                 case Id.Cpu: c?.SetFreeform((int)Math.Round(value), null, null); break;
                 case Id.Cpv: c?.SetFreeform(null, (int)Math.Round(value), null); break;
                 case Id.Smooth: c?.SetFreeform(null, null, (int)Math.Round(value)); break;
+                // Custom direction components take effect with "Use custom direction".
+                case Id.DirXv: _cx = value; S.Say("Custom direction X set. Press 'Use custom direction'."); return;
+                case Id.DirYv: _cy = value; S.Say("Custom direction Y set. Press 'Use custom direction'."); return;
+                case Id.DirZv: _cz = value; S.Say("Custom direction Z set. Press 'Use custom direction'."); return;
                 default: return;
             }
             Stale();
             S.RaiseChanged();
         }
 
-        protected override void ListChanged(int id, int item)
-        {
-            if ((Id)id == Id.List) _picked = item;
-        }
     }
 }

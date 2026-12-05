@@ -78,17 +78,26 @@ namespace MeshFit.Core.Analysis
         // ------------------------------------------------------------------ extrusion
 
         /// <param name="snapDegrees">Snap the direction to the nearest X/Y/Z axis when within this angle (0 = never).</param>
-        public static ExtrusionProfile Extrusion(TriMesh m, IList<int> tris, double tolerance, double margin = 0.05, double snapDegrees = 1)
+        public static ExtrusionProfile Extrusion(TriMesh m, IList<int> tris, double tolerance, double margin = 0.05, double snapDegrees = 1) =>
+            Extrusion(m, tris, tolerance, margin, snapDegrees, null);
+
+        /// <param name="direction">Extrusion direction to use as given (null = the best guess from the normals).</param>
+        public static ExtrusionProfile Extrusion(TriMesh m, IList<int> tris, double tolerance, double margin, double snapDegrees, Vec3? direction)
         {
             var verts = m.VerticesOf(tris);
             if (verts.Length < 10) throw new ArgumentException("The region is too small.");
             var pts = verts.Select(v => m.Vertices[v]).ToArray();
             var nrm = verts.Select(v => m.VertexNormals[v]).ToArray();
 
-            // Normals of an extruded surface are all perpendicular to the extrusion direction.
-            AnalyticFitters.Pca(nrm, Vec3.Zero, out _, out var ev, centered: false);
-            var d = Snap(ev[0], snapDegrees);
-            double res = Math.Sqrt(nrm.Average(n => n.Dot(d) * n.Dot(d)));
+            Vec3 d;
+            if (direction.HasValue && direction.Value.Length > 1e-12) d = direction.Value.Normalized();
+            else
+            {
+                // Normals of an extruded surface are all perpendicular to the extrusion direction.
+                AnalyticFitters.Pca(nrm, Vec3.Zero, out _, out var ev, centered: false);
+                d = Snap(ev[0], snapDegrees);
+            }
+            double res = DirectionResidual(nrm, d);
 
             double h0 = pts.Min(p => p.Dot(d)), h1 = pts.Max(p => p.Dot(d));
             double ext = (h1 - h0) * margin;
@@ -109,6 +118,33 @@ namespace MeshFit.Core.Analysis
             var prof = new ExtrusionProfile { Plane = plane, Direction = d, Depth = h1 - h0, DirectionResidual = res };
             BuildProfile(prof, p2, m.AverageEdgeLength, tolerance);
             return prof;
+        }
+
+        /// <summary>RMS of n·d over the normals: 0 when every normal is perpendicular to d (a perfect extrusion).</summary>
+        private static double DirectionResidual(Vec3[] nrm, Vec3 d) => Math.Sqrt(nrm.Average(n => n.Dot(d) * n.Dot(d)));
+
+        /// <summary>
+        /// Candidate extrusion directions for a region, best first: the three principal axes of its normals and the
+        /// X, Y and Z axes (snapped like <see cref="Extrusion(TriMesh, IList{int}, double, double, double)"/>), without
+        /// near-duplicates, ranked by how perpendicular the normals are to each (RMS of n·d, in <c>Residual</c>).
+        /// "Try another direction" in the Extrusion Wizard steps through this list.
+        /// </summary>
+        public static List<(Vec3 Direction, double Residual)> ExtrusionDirections(TriMesh m, IList<int> tris, double snapDegrees = 1)
+        {
+            var verts = m.VerticesOf(tris);
+            if (verts.Length < 10) throw new ArgumentException("The region is too small.");
+            var nrm = verts.Select(v => m.VertexNormals[v]).ToArray();
+            AnalyticFitters.Pca(nrm, Vec3.Zero, out _, out var ev, centered: false);
+            var cands = new List<Vec3> { Snap(ev[0], snapDegrees), Snap(ev[1], snapDegrees), Snap(ev[2], snapDegrees), Vec3.UnitX, Vec3.UnitY, Vec3.UnitZ };
+            var list = new List<(Vec3, double)>();
+            foreach (var c in cands)
+            {
+                var d = c.Normalized();
+                // A direction and its opposite give the same extrusion; keep the first of nearly equal ones (within 2°).
+                if (list.Any(x => Math.Abs(x.Item1.Dot(d)) > Math.Cos(2 * Math.PI / 180))) continue;
+                list.Add((d, DirectionResidual(nrm, d)));
+            }
+            return list.OrderBy(x => x.Item2).ToList();
         }
 
         // ------------------------------------------------------------------ revolution

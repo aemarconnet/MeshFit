@@ -102,7 +102,8 @@ namespace MeshFit.SolidWorks
 
         protected override void RefreshControls()
         {
-            Message("Select a base plane, set the offset, check the yellow lines and arcs on the scan, then ✔ to create the sketch.");
+            Message("Select a base plane, set the offset, check the yellow lines and arcs on the scan, then ✔ to create the sketch." +
+                    "\n\nBase: " + _planeName + (string.IsNullOrEmpty(_resultText) ? "" : "\n" + _resultText));
             SetCaption(_planeInfo, "Base: " + _planeName);
             SetValue(_offset, _offsetValue);
             SetValue(_tol, _tolValue);

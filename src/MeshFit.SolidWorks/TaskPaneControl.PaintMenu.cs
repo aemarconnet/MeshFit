@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using MeshFit.Core.Analysis;
 using MeshFit.Core.Fitting;
+using MeshFit.Core.Geometry;
 using MeshFit.Core.Selection;
 using Region = MeshFit.Core.Selection.Region;
 
@@ -200,7 +201,7 @@ namespace MeshFit.SolidWorks
 
         /// <summary>Analyse the region as an extrusion / revolution (worker thread), then build sketch + feature.</summary>
         private void CreateSketched(bool revolve, bool autoNext = true, Action<bool> finished = null, List<Region> regions = null,
-                                    SwAddin.SketchPlaneChoice sketchOn = null)
+                                    SwAddin.SketchPlaneChoice sketchOn = null, Vec3? direction = null)
         {
             if (regions == null ? !NeedRegion() : regions.Count == 0 || !NeedMesh()) { finished?.Invoke(false); return; }
             ApplyFitSettings();
@@ -210,7 +211,7 @@ namespace MeshFit.SolidWorks
             double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value, margin = S.ExtentMargin;
             var hint = r.Fit?.Surface;
             var mesh = S.Mesh;
-            string key = ProfileKey(revolve, tris);
+            string key = ProfileKey(revolve, tris, direction);
             // The wizard previewed exactly this input: build what the user saw, without fitting again.
             bool previewed = regions != null && _previewProfile != null && _previewKey == key;
             SketchProfile prof = previewed ? _previewProfile : null;
@@ -221,7 +222,7 @@ namespace MeshFit.SolidWorks
                 Report(revolve ? "Finding the axis and the profile" : "Finding the extrusion direction and the profile", null);
                 prof = revolve
                     ? (SketchProfile)SketchProfiles.Revolution(mesh, tris, tol, hint, 2, snap)
-                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap);
+                    : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap, direction);
                 return "Profile: " + prof.Describe(1000, "mm");
             }, background: !previewed, title: revolve ? $"Revolve '{r.Name}'" : $"Extrude '{r.Name}'", failed: () => finished?.Invoke(false), then: () =>
             {

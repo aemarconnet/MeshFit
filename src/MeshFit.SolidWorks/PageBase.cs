@@ -272,9 +272,9 @@ namespace MeshFit.SolidWorks
         /// <summary>Replaces a list's items only when they changed (avoids flicker while painting).</summary>
         protected void SetItems(PropertyManagerPageListbox list, string[] items, ref string[] shown)
         {
-            if (list == null) return;
+            if (list == null || !CanWrite) return;
             if (shown != null && shown.Length == items.Length && System.Linq.Enumerable.SequenceEqual(shown, items)) return;
-            list.Clear();
+            if (shown != null) list.Clear();   // a fresh list is empty already
             if (items.Length > 0) list.AddItems(items);
             shown = items;
             Forget(list);   // the list's selection was reset with its items
@@ -314,12 +314,19 @@ namespace MeshFit.SolidWorks
         /// <summary>A control the user edited directly: its last written value no longer matches what it shows.</summary>
         protected void Forget(object control) { if (control != null) _written.Remove(control); }
 
-        protected void SetChecked(PropertyManagerPageCheckbox c, bool v) { if (Changed(c, v)) c.Checked = v; }
-        protected void SetChecked(PropertyManagerPageOption c, bool v) { if (Changed(c, v)) c.Checked = v; }
-        protected void SetValue(PropertyManagerPageNumberbox n, double v) { if (Changed(n, Math.Round(v, 12))) n.Value = v; }
-        protected void SetCaption(PropertyManagerPageLabel l, string t) { if (Changed(l, t ?? "")) l.Caption = t ?? ""; }
-        protected void SetText(PropertyManagerPageTextbox b, string t) { if (Changed(b, t ?? "")) b.Text = t ?? ""; }
-        protected void SetListSelection(PropertyManagerPageListbox l, short i) { if (Changed(l, i)) l.CurrentSelection = i; }
+        // Controls are written ONLY while the page is being built (before Show2). SOLIDWORKS 2026 faulted on control
+        // writes at any time after the page was up (ListBox.Clear, Label.Caption, Checkbox.Checked; logs of 2026-12-03
+        // and 04, early and late), and a page that had faulted, even rebuilt, stopped reporting the user's edits.
+        // Live information goes into the page message instead (SetMessage3 never faulted), and the user's own edits
+        // are what the controls show. Values changed elsewhere (Ctrl+wheel brush size) appear when the page reopens.
+        private bool CanWrite => Building;
+
+        protected void SetChecked(PropertyManagerPageCheckbox c, bool v) { if (CanWrite && Changed(c, v)) c.Checked = v; }
+        protected void SetChecked(PropertyManagerPageOption c, bool v) { if (CanWrite && Changed(c, v)) c.Checked = v; }
+        protected void SetValue(PropertyManagerPageNumberbox n, double v) { if (CanWrite && Changed(n, Math.Round(v, 12))) n.Value = v; }
+        protected void SetCaption(PropertyManagerPageLabel l, string t) { if (CanWrite && Changed(l, t ?? "")) l.Caption = t ?? ""; }
+        protected void SetText(PropertyManagerPageTextbox b, string t) { if (CanWrite && Changed(b, t ?? "")) b.Text = t ?? ""; }
+        protected void SetListSelection(PropertyManagerPageListbox l, short i) { if (CanWrite && Changed(l, i)) l.CurrentSelection = i; }
 
         private string _message;
 

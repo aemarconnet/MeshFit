@@ -24,6 +24,12 @@ namespace MeshFit.SolidWorks
         /// </summary>
         public bool InternalDelete { get; set; }
 
+        /// <summary>Regions picked for "Merge picked regions" in Region Groups; highlighted cyan while picking.</summary>
+        public HashSet<int> MergeRegions { get; } = new HashSet<int>();
+
+        /// <summary>True while Region Groups collects regions to merge (clicks toggle them).</summary>
+        public bool MergePicking { get; set; }
+
         /// <summary>While set, a Pick Region click goes here (return true when handled) instead of activating the region.</summary>
         public Func<Region, bool> PickHandler { get; set; }
 

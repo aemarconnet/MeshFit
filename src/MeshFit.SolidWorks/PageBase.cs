@@ -121,8 +121,8 @@ namespace MeshFit.SolidWorks
                 _open = true;
                 Opened();
                 Refresh();
+                _shownAt = DateTime.UtcNow;   // before Show2: SOLIDWORKS may activate the page inside it
                 Page.Show2(0);
-                _shownAt = DateTime.UtcNow;
                 Guarded.Step(_title + ": open");
             }
             catch
@@ -139,10 +139,11 @@ namespace MeshFit.SolidWorks
         internal void Refresh()
         {
             if (!_open || Page == null || _controlsFailed) return;
-            // SOLIDWORKS 2026 faulted (access violation in IPropertyManagerPageListbox.Clear) when a list was refilled
-            // within a fraction of a second of the page appearing (Auto Segment on entry, log of 2026-12-03). Changes
-            // in the first moments after Show2 are collected and applied once the page has settled.
-            if (!Building && (DateTime.UtcNow - _shownAt).TotalSeconds < SettleSeconds)
+            // SOLIDWORKS 2026 faulted (access violation in ListBox.Clear, Label.Caption, Checkbox.Checked) on the first
+            // control write after the page appeared: always about 1.5 s after Show2 in the logs of 2026-12-03/04, and
+            // after such a fault the page no longer reported the user's edits. Pages written later than that worked.
+            // Changes are therefore held back until SOLIDWORKS has activated the page and it has been up a while.
+            if (!Building && !Settled)
             {
                 DeferRefresh();
                 return;
@@ -164,20 +165,32 @@ namespace MeshFit.SolidWorks
 
         private bool _controlsFailed;
         private DateTime _shownAt = DateTime.MinValue;
-        private const double SettleSeconds = 1.5;
+        private DateTime _activatedAt = DateTime.MinValue;
+        private const double SettleAfterActivation = 2.5, SettleWithoutActivation = 5;
         private System.Windows.Forms.Timer _settleTimer;
+
+        /// <summary>The page has been on screen long enough for SOLIDWORKS 2026 to accept control writes.</summary>
+        private bool Settled
+        {
+            get
+            {
+                var now = DateTime.UtcNow;
+                return _activated ? (now - _activatedAt).TotalSeconds >= SettleAfterActivation
+                                  : (now - _shownAt).TotalSeconds >= SettleWithoutActivation;
+            }
+        }
 
         /// <summary>One refresh once the page has settled (UI-thread timer; never re-entered from SOLIDWORKS).</summary>
         private void DeferRefresh()
         {
             if (_settleTimer != null) return;
-            int wait = Math.Max(50, (int)((SettleSeconds - (DateTime.UtcNow - _shownAt).TotalSeconds) * 1000) + 50);
-            _settleTimer = new System.Windows.Forms.Timer { Interval = wait };
+            _settleTimer = new System.Windows.Forms.Timer { Interval = 250 };
             _settleTimer.Tick += (s, e) => Guarded.Run(_title + " settled refresh", () =>
             {
+                if (_open && !Settled) return;
                 Guarded.Quiet("stopping the refresh timer", () => { _settleTimer?.Stop(); _settleTimer?.Dispose(); });
                 _settleTimer = null;
-                Refresh();
+                if (_open) { Guarded.Step(_title + ": first update after opening"); Refresh(); }
             });
             _settleTimer.Start();
         }
@@ -329,7 +342,12 @@ namespace MeshFit.SolidWorks
 
         // SOLIDWORKS calls AfterActivation once the page is really on screen.
         private bool _activated;
-        public void AfterActivation() { _activated = true; }
+        public void AfterActivation()
+        {
+            _activated = true;
+            _activatedAt = DateTime.UtcNow;
+            Guarded.Write($"{_title}: activated {(_activatedAt - _shownAt).TotalSeconds:0.00} s after Show");
+        }
 
         /// <summary>Breadcrumb for each setting the user changes (the log then shows whether SOLIDWORKS delivered it).</summary>
         private void Log(int id, object value) =>

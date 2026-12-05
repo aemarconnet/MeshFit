@@ -230,10 +230,15 @@ namespace MeshFit.SolidWorks
             {
                 Cursor = Cursors.WaitCursor;
                 if (title != null) BeginProgress(title);
-                try { SetStatus(work()); }
+                bool ok = false;
+                try { SetStatus(work()); ok = true; }
                 catch (OperationCanceledException) { SetStatus("Cancelled."); }
-                catch (Exception ex) { SetStatus("Error: " + ex.Message); }
+                catch (Exception ex) { SetStatus("Error: " + ex.Message); Guarded.Write($"Job failed: {title ?? "work"} — {ex}"); }
                 finally { Cursor = Cursors.Default; if (title != null) EndProgress(); }
+                if (title != null && ok) Guarded.Step("Job done: " + title);
+                // The continuation runs here too: the wizard's ✔ runs its (already previewed) profile inline, and
+                // skipping `then` meant the sketch and surface were never built (log of 2026-12-04).
+                if (ok) then?.Invoke(); else failed?.Invoke();
                 return;
             }
             _busy = true;

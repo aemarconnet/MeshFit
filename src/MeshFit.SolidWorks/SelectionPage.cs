@@ -88,7 +88,7 @@ namespace MeshFit.SolidWorks
             SetValue(_tol, S.FitOptions.Tolerance);
             SetChecked(_activeOnly, S.ActiveRegionOnly);
             var a = S.ActiveRegion;
-            SetCaption(_active, a == null ? "No active region" : $"Active: {a.Name} ({a.TriangleCount:N0} triangles)");
+            SetCaption(_active, a == null ? "No active region" : "Active: " + a.Name);   // no triangle count: one write per region, not per brush dab
             SetChecked(_regionColors, S.ShowRegions);
             SetChecked(_curvature, S.ShowCurvature);
         }

@@ -242,7 +242,7 @@ namespace MeshFit.SolidWorks
                                ProfileReport(prof, tol) +
                                (warn != null ? "\n\n⚠ " + warn + "\nThe region may not be a simple " + (revolve ? "revolution." : "extrusion.") : "") +
                                "\n\nCreate this sketch and the " + (revolve ? "revolved" : "extruded") + " surface?";
-                    if (MessageBox.Show(this, q, "MeshFit – " + (revolve ? "Revolution" : "Extrusion") + " Wizard", MessageBoxButtons.YesNo,
+                    if (MessageBox.Show(_addin.MainWindow, q, "MeshFit – " + (revolve ? "Revolution" : "Extrusion") + " Wizard", MessageBoxButtons.YesNo,
                             warn != null ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.Yes)
                     {
                         S.ClearSketchPreview();
@@ -252,7 +252,14 @@ namespace MeshFit.SolidWorks
                         return;
                     }
                 }
-                else if (warn != null && MessageBox.Show(this, warn + "\n\nThe region may not be a simple " + (revolve ? "revolution" : "extrusion") + ". Create it anyway?",
+                else if (warn != null && previewed)
+                {
+                    // ✔ in the wizard after the preview: the user has seen this profile and its deviation. Asking again
+                    // here only hid the question behind SOLIDWORKS (owned by the task pane), and nothing was created.
+                    Guarded.Write("Creating despite: " + warn.Replace("\n", " "));
+                    SetStatus("⚠ " + warn.Replace("\n", " "));
+                }
+                else if (warn != null && MessageBox.Show(_addin.MainWindow, warn + "\n\nThe region may not be a simple " + (revolve ? "revolution" : "extrusion") + ". Create it anyway?",
                         "MeshFit", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) { finished?.Invoke(false); return; }
                 bool ok = false;
                 Run(() =>

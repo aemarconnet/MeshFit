@@ -41,6 +41,8 @@ namespace MeshFit.SolidWorks
 
         internal SelectionPage(SwAddin addin) : base(addin, "Selection Tools") { }
 
+        protected override bool CanReopen => true;
+
         protected override void Build()
         {
             var gt = Group((int)Id.GTool, "Selection Mode");
@@ -139,9 +141,9 @@ namespace MeshFit.SolidWorks
             if (value <= 0) return;
             switch ((Id)id)
             {
-                case Id.Diameter: S.BrushRadius = value / 2; Addin.Redraw(); break;
-                case Id.FloodAngle: S.SmartAngleDeg = value * 180 / Math.PI; break;
-                case Id.Blend: S.BlendRadius = value; break;
+                case Id.Diameter: Addin.Control?.SetBrushDiameter(value); break;
+                case Id.FloodAngle: Addin.Control?.SetFloodAngle(value * 180 / Math.PI); break;
+                case Id.Blend: Addin.Control?.SetBlendRadius(value); break;
                 case Id.Tol: Addin.SetTolerance(value); break;
             }
         }

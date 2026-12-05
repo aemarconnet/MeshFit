@@ -59,8 +59,12 @@ namespace MeshFit.SolidWorks
 
         internal RegionGroupsPage(SwAddin addin) : base(addin, "Region Groups") { }
 
+        protected override bool CanReopen => true;
+
         protected override void Build()
         {
+            // Fresh controls are empty: whatever the old page showed must be written again.
+            _shownList = _shownMerge = null;
             var gs = Group((int)Id.GSegment, "Auto Segment");
             _angle = Number(gs, (int)Id.AngleLbl, (int)Id.Angle, "Crease angle", "Regions split where neighbouring triangles turn sharper than this",
                 swNumberboxUnitType_e.swNumberBox_Angle, Math.PI / 180, Math.PI / 2, Math.PI / 180);
@@ -68,10 +72,10 @@ namespace MeshFit.SolidWorks
                 swNumberboxUnitType_e.swNumberBox_Length, 1e-4, 1, 0.001);
             _minSize = Number(gs, (int)Id.MinLbl, (int)Id.MinSize, "Smallest region (triangles)", "Smaller pieces join the neighbouring region",
                 swNumberboxUnitType_e.swNumberBox_UnitlessInteger, 1, 1e6, 10);
-            _classify = Check(gs, (int)Id.Classify, "Also fit every group (slower)", "Off: Auto Segment only splits the scan into groups. On: each group is also fitted so the list shows plane, cylinder, cone …");
-            Button(gs, (int)Id.AutoSegment, "Auto Segment", "Split the unassigned part of the scan into regions");
-            Button(gs, (int)Id.Resegment, "Recalculate groups", "Segment again with the current settings. Groups that already have a SOLIDWORKS feature are kept; Undo brings the old groups back");
+            Button(gs, (int)Id.Resegment, "Recalculate with these settings", "Segment the scan again with the crease angle, fillet radius and smallest region above. Groups that already have a SOLIDWORKS feature are kept; Undo brings the old groups back");
             _autoRecalc = Check(gs, (int)Id.AutoRecalc, "Recalculate when a setting changes", "After you change the crease angle, fillet radius or smallest region, the groups are recalculated automatically (Undo brings the old ones back)");
+            _classify = Check(gs, (int)Id.Classify, "Also fit every group (slower)", "Off: Auto Segment only splits the scan into groups. On: each group is also fitted so the list shows plane, cylinder, cone …");
+            Button(gs, (int)Id.AutoSegment, "Auto Segment the rest", "Split only the unassigned part of the scan into regions (existing groups stay)");
 
             var gr = Group((int)Id.GRegions, "Regions");
             _list = List(gr, (int)Id.List, "Every region: ✔ feature created, ○ fitted within tolerance, ⚠ outside tolerance, · not fitted. Click to make it active.", 140);
@@ -107,6 +111,7 @@ namespace MeshFit.SolidWorks
 
         protected override void Opened()
         {
+            if (Reopening) return;   // same mode, fresh controls: keep the undo start, the timer and pending work
             _startUndo = S.Regions?.UndoCount ?? 0;
             S.EnsureRegion();
             if (S.Tool == PaintTool.None) Addin.SetToolFromPage(PaintTool.SmartFill);
@@ -132,7 +137,10 @@ namespace MeshFit.SolidWorks
         /// <summary>Segments again with the current settings (groups with a SOLIDWORKS feature are kept; undoable).</summary>
         private void Recalculate()
         {
+            if (S.Busy) { _recalcPending = true; S.Say("Recalculating the groups as soon as the running job ends…"); return; }
             if (S.Regions == null || !S.Regions.Regions.Any(r => r.TriangleCount > 0)) { RunAutoSegment(); return; }
+            S.Say(string.Format(CultureInfo.InvariantCulture, "Recalculating the groups: crease {0:0.#}°, fillets up to R {1:0.#} mm, smallest {2} triangles…",
+                _angleDeg, S.BlendRadius * 1000, _minTriangles));
             Addin.Control?.AutoSegmentRegions(_angleDeg, S.BlendRadius, _minTriangles, _classifyOn, resegment: true);
         }
 
@@ -141,6 +149,7 @@ namespace MeshFit.SolidWorks
         {
             _lastSettingChange = DateTime.UtcNow;
             if (_autoRecalcOn && S.Regions != null && S.Regions.Regions.Any(r => r.TriangleCount > 0)) _recalcPending = true;
+            else S.Say("Setting changed. Click 'Recalculate with these settings' to split the scan again.");
         }
 
         protected override void Closed(bool ok)
@@ -256,10 +265,10 @@ namespace MeshFit.SolidWorks
             switch ((Id)id)
             {
                 case Id.Angle: _angleDeg = value * 180 / Math.PI; SettingChanged(); break;
-                case Id.Blend: S.BlendRadius = value; SettingChanged(); break;
+                case Id.Blend: Addin.Control?.SetBlendRadius(value); SettingChanged(); break;
                 case Id.MinSize: _minTriangles = Math.Max(1, (int)Math.Round(value)); SettingChanged(); break;
-                case Id.Diameter: S.BrushRadius = value / 2; Addin.Redraw(); break;
-                case Id.FloodAngle: S.SmartAngleDeg = value * 180 / Math.PI; break;
+                case Id.Diameter: Addin.Control?.SetBrushDiameter(value); break;
+                case Id.FloodAngle: Addin.Control?.SetFloodAngle(value * 180 / Math.PI); break;
             }
         }
 

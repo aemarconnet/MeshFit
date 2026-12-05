@@ -60,6 +60,9 @@ namespace MeshFit.SolidWorks
                 _removeMode.Checked = S.RemoveMode;
                 _removeMode.FlatAppearance.CheckedBackColor = Color.FromArgb(255, 170, 170);
                 _brushDiameter.Value = Clamp((decimal)(S.BrushRadius * 2000), _brushDiameter);
+                // The pages and the right-click menu change these too: the boxes always show the session's values.
+                _smartAngle.Value = Clamp((decimal)S.SmartAngleDeg, _smartAngle);
+                _blendRadius.Value = Clamp((decimal)(S.BlendRadius * 1000), _blendRadius);
                 _meshInfo.Text = S.HasMesh ? S.MeshDescription : "No mesh loaded.";
                 _showMesh.Checked = S.ShowMesh;
                 foreach (var kv in _typeButtons) kv.Value.Checked = a != null && a.Request == kv.Key;
@@ -117,6 +120,14 @@ namespace MeshFit.SolidWorks
 
         internal enum ColorMode { Regions, Curvature, Accuracy, Zebra }
         private bool _modeSwitching;
+
+        /// <summary>Sets task pane controls from the session without their handlers writing back.</summary>
+        private void Silently(Action a)
+        {
+            bool was = _updating;
+            _updating = true;
+            try { a(); } finally { _updating = was; }
+        }
 
         /// <summary>Changes display checkboxes without their handlers switching the colour mode.</summary>
         private void Quiet(Action a)

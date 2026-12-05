@@ -210,7 +210,7 @@ namespace MeshFit.SolidWorks
             _brushDiameter = Num(0.01m, 100000, 20, 2, "Brush diameter in mm. Ctrl or Shift + mouse wheel in the graphics area resizes it.");
             _brushDiameter.ValueChanged += (s, e) => Safe(() => { if (!_updating) { S.BrushRadius = (double)_brushDiameter.Value / 2000; _addin.Redraw(); } });
             _smartAngle = Num(0.5m, 90, (decimal)S.SmartAngleDeg, 1, "Smart fill stops at edges sharper than this angle (degrees). Lower = stricter.");
-            _smartAngle.ValueChanged += (s, e) => Safe(() => S.SmartAngleDeg = (double)_smartAngle.Value);
+            _smartAngle.ValueChanged += (s, e) => Safe(() => { if (!_updating) S.SmartAngleDeg = (double)_smartAngle.Value; });
             _brushDiameter.Width = _smartAngle.Width = 52;
             var modeRow = Row(_addMode, _removeMode, Lbl("Ø mm"), _brushDiameter, Lbl("∠°"), _smartAngle);
 
@@ -399,7 +399,7 @@ namespace MeshFit.SolidWorks
                 "Smart fill, Fit + grow and the optimizer stop where a tangent fillet or blend starts");
             _blendRadius = Num(0.5m, 10000, (decimal)(S.BlendRadius * 1000), 1,
                 "Blends tighter than this radius (mm) count as adjacent features. Use roughly 1.5× the largest fillet you want detected.");
-            _blendRadius.ValueChanged += (s, e) => Safe(() => { S.BlendRadius = (double)_blendRadius.Value / 1000; if (S.ShowCurvature) S.RaiseChanged(); });
+            _blendRadius.ValueChanged += (s, e) => Safe(() => { if (_updating) return; S.BlendRadius = (double)_blendRadius.Value / 1000; if (S.ShowCurvature) S.RaiseChanged(); });
             gf.Add(Row(_stopAtFillets, Lbl("up to R mm"), _blendRadius));
             gf.Add(Row(Btn("Grow to fillets", () => Execute(Cmd.GrowToFillets), "Grow the active region over unpainted triangles until it reaches adjacent fillets or sharp edges"),
                        Btn("Trim fillets", () => Execute(Cmd.TrimFillets), "Remove the part of the active region that runs into adjacent fillets (tangent run-out)")));

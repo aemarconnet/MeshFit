@@ -54,6 +54,30 @@ namespace MeshFit.SolidWorks
         /// <summary>Opens a PropertyManager page; a failure is reported instead of looking like a dead button.</summary>
         internal void ShowPage(PageBase page)
         {
+            // SOLIDWORKS shows one PropertyManager page at a time and silently ignores a new one while another is up
+            // (the Extrusion Wizard never appeared while the Selection Tools panel was open). Close ours first and
+            // open the new page once SOLIDWORKS has finished closing the old one.
+            var others = new List<PageBase>();
+            foreach (var p in _pages.Values) if (p != page && p.IsOpen) others.Add(p);
+            if (others.Count > 0)
+            {
+                foreach (var p in others)
+                {
+                    Guarded.Write($"Closing {p.Title} for {page.Title}");
+                    p.CloseFromCode();
+                }
+                Post(() =>
+                {
+                    foreach (var p in others) if (p.IsOpen) Guarded.Write($"{p.Title} still open while opening {page.Title}");
+                    ShowPageNow(page);
+                });
+                return;
+            }
+            ShowPageNow(page);
+        }
+
+        private void ShowPageNow(PageBase page)
+        {
             try
             {
                 Guarded.Write("Opening " + page.Title);
@@ -67,19 +91,42 @@ namespace MeshFit.SolidWorks
             }
         }
 
-        /// <summary>Session.Changed fires for every brush dab: coalesce page refreshes onto the UI thread.</summary>
+        private System.Windows.Forms.Timer _pageTimer;
+        private DateTime _lastPageRefresh = DateTime.MinValue, _pageRefreshAsked;
+
+        /// <summary>
+        /// Session.Changed fires for every brush dab: coalesce page refreshes onto the UI thread, at most one every
+        /// quarter second and none while the mouse is painting (SOLIDWORKS 2026 faulted in page writes made during
+        /// strokes and right after big changes). The page catches up once the stroke ends.
+        /// </summary>
         private void QueuePageRefresh()
         {
             if (_pageRefreshQueued) return;
-            bool any = false;
-            foreach (var p in _pages.Values) any |= p.IsOpen;
-            if (!any) return;
+            if (!AnyPageOpen) return;
             _pageRefreshQueued = true;
-            Post(() =>
+            _pageRefreshAsked = DateTime.UtcNow;
+            Post(StartPageTimer);   // Changed can fire off the UI thread; the timer must be made on it
+        }
+
+        private void StartPageTimer()
+        {
+            if (_pageTimer == null)
             {
-                _pageRefreshQueued = false;
-                foreach (var p in _pages.Values) if (p.IsOpen) p.Refresh();
-            });
+                _pageTimer = new System.Windows.Forms.Timer { Interval = 100 };
+                _pageTimer.Tick += (s, e) => Guarded.Run("page refresh", PageTimerTick);
+            }
+            _pageTimer.Start();
+        }
+
+        private void PageTimerTick()
+        {
+            var now = DateTime.UtcNow;
+            bool waitedLong = (now - _pageRefreshAsked).TotalSeconds > 3;
+            if (!waitedLong && (Session.IsStroking || (now - _lastPageRefresh).TotalMilliseconds < 250)) return;
+            _pageTimer.Stop();
+            _pageRefreshQueued = false;
+            _lastPageRefresh = now;
+            foreach (var p in new List<PageBase>(_pages.Values)) if (p.IsOpen) p.Refresh();
         }
 
         /// <summary>Runs an action later on the SOLIDWORKS UI thread (after the current callback returns).</summary>

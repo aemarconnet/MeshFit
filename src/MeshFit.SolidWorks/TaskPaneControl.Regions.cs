@@ -93,6 +93,38 @@ namespace MeshFit.SolidWorks
 
         internal void SetToolExternal(PaintTool t) => Guard(() => SetTool(t));
 
+        // Settings changed on a PropertyManager page: set the session, keep the task pane's boxes in step, redraw
+        // (brush circle) and refresh the pages, exactly like the right-click menu does.
+
+        /// <summary>Brush diameter in metres.</summary>
+        internal void SetBrushDiameter(double metres) => Guard(() =>
+        {
+            if (!(metres > 0)) return;
+            S.BrushRadius = metres / 2;
+            Silently(() => _brushDiameter.Value = Clamp((decimal)(metres * 1000), _brushDiameter));
+            S.RaiseChanged();
+            _addin.Redraw();
+        });
+
+        /// <summary>Flood Fill edge angle in degrees.</summary>
+        internal void SetFloodAngle(double degrees) => Guard(() =>
+        {
+            if (!(degrees > 0)) return;
+            S.SmartAngleDeg = degrees;
+            Silently(() => _smartAngle.Value = Clamp((decimal)degrees, _smartAngle));
+            S.RaiseChanged();
+        });
+
+        /// <summary>Fillet (blend) radius in metres.</summary>
+        internal void SetBlendRadius(double metres) => Guard(() =>
+        {
+            if (!(metres > 0)) return;
+            S.BlendRadius = metres;
+            Silently(() => _blendRadius.Value = Clamp((decimal)(metres * 1000), _blendRadius));
+            _addin.Suggestions?.Poke();
+            S.RaiseChanged();
+        });
+
         internal void SetTolerance(double metres)
         {
             var v = Clamp((decimal)(metres * 1000), _tolerance);

@@ -32,6 +32,16 @@ pre-release **v0.2.0** (see `docs/release-notes/v0.2.0.md`).
 
 ## Known issues and risks (most important first)
 
+0. **SOLIDWORKS 2026 faults in PropertyManager control writes** (2026-12-04 log: `ListBox.Clear`,
+   `Label.Caption` set, `Checkbox.Checked` set, inside page refreshes of Region Groups and Selection Tools).
+   The page's controls were then switched off: the regions list stopped updating and the panel looked
+   dead. Mitigations (unverified in SOLIDWORKS): page refreshes are paced (≥ 250 ms apart, none during a
+   paint stroke); a user edit no longer makes the next refresh rewrite every control; Region Groups and
+   Selection Tools rebuild themselves after a fault (up to 3 times). Each control change and button
+   press now leaves a `<page>: control <id> = …` line in the log. Also fixed: a page opened while another
+   MeshFit page was up was ignored by SOLIDWORKS and then stuck "open" forever (Extrusion Wizard behind
+   Selection Tools); `ShowPage` now closes the other page first, and a page that never got
+   `AfterActivation` is rebuilt on the next click.
 1. **Region creation crash:** the fix is unconfirmed (see above).
 2. **Classification time on huge scans.** Partly fixed (2026-12-03): classifying is off by default, and
    when on, Auto Segment classifies only the 200 biggest regions (`MaxClassifyRegions`); the rest are

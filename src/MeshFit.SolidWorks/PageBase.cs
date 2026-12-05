@@ -31,22 +31,56 @@ namespace MeshFit.SolidWorks
         public bool IsOpen => _open;
 
         /// <summary>True when the page was closed with its ✖ button (not by Esc or by another page opening).</summary>
-        protected bool CancelledByUser => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel;
+        protected bool CancelledByUser => !_codeClose && _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel;
         internal string Title => _title;
 
         /// <summary>True when the page was closed with Esc.</summary>
-        protected bool ClosedByEscape => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_UserEscape;
+        protected bool ClosedByEscape => !_codeClose && _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_UserEscape;
 
         /// <summary>True when the page was closed by ✔, ✖ or Esc (not because another page or command took over).</summary>
-        protected bool ClosedByUser => _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay ||
-                                       _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel || ClosedByEscape;
+        protected bool ClosedByUser => !_codeClose && (_closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay ||
+                                       _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel || ClosedByEscape);
 
-        /// <summary>Closes the page from MeshFit (never from inside one of its own SOLIDWORKS callbacks).</summary>
+        // MeshFit closed the page itself (another MeshFit page is opening, or the page is rebuilt): SOLIDWORKS reports
+        // that as ✔, but nothing may be created and nothing undone.
+        private bool _codeClose;
+
+        /// <summary>
+        /// Closes the page from MeshFit (never from inside one of its own SOLIDWORKS callbacks). It counts as neither
+        /// ✔ nor ✖: no feature is created and nothing is undone.
+        /// </summary>
         internal void CloseFromCode()
         {
             if (!_open || Page == null) return;
             var p = Page;
-            Guarded.Run(_title + " close", () => p.Close(true));
+            _codeClose = true;
+            Guarded.Run(_title + " close", () => p.Close(true));   // SOLIDWORKS calls OnClose and AfterClose inside
+        }
+
+        /// <summary>True while the page is being rebuilt after SOLIDWORKS faulted in one of its controls.</summary>
+        protected bool Reopening { get; private set; }
+        private int _reopens;
+        private const int MaxReopens = 3;
+
+        /// <summary>Pages that can be rebuilt without losing the user's work (Region Groups, Selection Tools).</summary>
+        protected virtual bool CanReopen => false;
+
+        /// <summary>Rebuilds the page with fresh controls (SOLIDWORKS faulted in one of the old ones).</summary>
+        private void Reopen()
+        {
+            if (!_open || Page == null) return;
+            _reopens++;
+            Guarded.Step($"{_title}: rebuilding the page after the SOLIDWORKS fault ({_reopens} of {MaxReopens})");
+            Reopening = true;
+            try { CloseFromCode(); }
+            finally { Reopening = false; }
+            Addin.Post(() =>
+            {
+                if (_open) return;
+                Reopening = true;
+                try { Show(); }
+                finally { Reopening = false; }
+            });
         }
 
         /// <summary>OK, Cancel, Undo/Redo, locked page and pushpin (= Design X's "Lock": OK keeps the command open).</summary>
@@ -59,7 +93,17 @@ namespace MeshFit.SolidWorks
 
         internal void Show()
         {
-            if (_open) return;
+            if (_open)
+            {
+                // SOLIDWORKS ignores Show2 while another PropertyManager page is up: the page then never appeared and
+                // never closes, and every later click on its button did nothing. Such a page is dropped and rebuilt.
+                if (_activated || (DateTime.UtcNow - _shownAt).TotalSeconds < 2) return;
+                Guarded.Step(_title + ": never appeared in SOLIDWORKS, building it again");
+                _open = false;
+                Page = null;
+            }
+            _activated = false;
+            _codeClose = false;
             int err = 0;
             Page = Addin.App.CreatePropertyManagerPage(_title, Options, this, ref err) as PropertyManagerPage2;
             if (Page == null)
@@ -70,6 +114,7 @@ namespace MeshFit.SolidWorks
             {
                 _message = null;
                 _written.Clear();
+                _controls.Clear();
                 _controlsFailed = false;
                 Guarded.Step(_title + ": building controls");
                 Build();
@@ -108,8 +153,10 @@ namespace MeshFit.SolidWorks
             {
                 // SOLIDWORKS faulted inside a control call: stop touching this page's controls until it reopens.
                 _controlsFailed = true;
-                Guarded.Report($"{_title} refresh (page controls switched off)", ex);
-                Guarded.Quiet("status message", () => { S.Say($"{_title}: SOLIDWORKS failed updating the page; close and reopen it. Details in the MeshFit log."); });
+                bool rebuild = CanReopen && _reopens < MaxReopens;
+                Guarded.Write($"{_title}: SOLIDWORKS faulted updating the page" + (rebuild ? ", rebuilding it" : " (page controls switched off)") + $": {ex}");
+                if (rebuild) Addin.Post(() => Guarded.Run(_title + " rebuild", Reopen));
+                else Guarded.Quiet("status message", () => { S.Say($"{_title}: SOLIDWORKS failed updating the page; close and reopen it. Details in the MeshFit log."); });
             }
             catch (Exception ex) { Guarded.Write($"{_title} refresh: {ex.Message}"); }
             finally { Updating = false; }
@@ -171,27 +218,29 @@ namespace MeshFit.SolidWorks
             return (PropertyManagerPageGroup)Page.AddGroupBox(id, caption, opts);
         }
 
-        protected static T Add<T>(PropertyManagerPageGroup g, int id, swPropertyManagerPageControlType_e type, string caption, string tip) where T : class
+        protected T Add<T>(PropertyManagerPageGroup g, int id, swPropertyManagerPageControlType_e type, string caption, string tip) where T : class
         {
             int ctl = (int)(swAddControlOptions_e.swControlOptions_Visible | swAddControlOptions_e.swControlOptions_Enabled);
             short left = (short)swPropertyManagerPageControlLeftAlign_e.swControlAlign_LeftEdge;
-            return g.AddControl2(id, (short)type, caption, left, ctl, tip) as T;
+            var c = g.AddControl2(id, (short)type, caption, left, ctl, tip) as T;
+            if (c != null) _controls[id] = c;
+            return c;
         }
 
-        protected static PropertyManagerPageButton Button(PropertyManagerPageGroup g, int id, string caption, string tip) =>
+        protected PropertyManagerPageButton Button(PropertyManagerPageGroup g, int id, string caption, string tip) =>
             Add<PropertyManagerPageButton>(g, id, swPropertyManagerPageControlType_e.swControlType_Button, caption, tip);
 
-        protected static PropertyManagerPageCheckbox Check(PropertyManagerPageGroup g, int id, string caption, string tip) =>
+        protected PropertyManagerPageCheckbox Check(PropertyManagerPageGroup g, int id, string caption, string tip) =>
             Add<PropertyManagerPageCheckbox>(g, id, swPropertyManagerPageControlType_e.swControlType_Checkbox, caption, tip);
 
-        protected static PropertyManagerPageOption Option(PropertyManagerPageGroup g, int id, string caption, string tip) =>
+        protected PropertyManagerPageOption Option(PropertyManagerPageGroup g, int id, string caption, string tip) =>
             Add<PropertyManagerPageOption>(g, id, swPropertyManagerPageControlType_e.swControlType_Option, caption, tip);
 
-        protected static PropertyManagerPageLabel Label(PropertyManagerPageGroup g, int id, string caption, string tip = "") =>
+        protected PropertyManagerPageLabel Label(PropertyManagerPageGroup g, int id, string caption, string tip = "") =>
             Add<PropertyManagerPageLabel>(g, id, swPropertyManagerPageControlType_e.swControlType_Label, caption, tip);
 
         /// <summary>A caption label followed by a number box with SOLIDWORKS units (length or angle).</summary>
-        protected static PropertyManagerPageNumberbox Number(PropertyManagerPageGroup g, int labelId, int id, string caption, string tip,
+        protected PropertyManagerPageNumberbox Number(PropertyManagerPageGroup g, int labelId, int id, string caption, string tip,
                                                             swNumberboxUnitType_e unit, double min, double max, double inc)
         {
             Label(g, labelId, caption);
@@ -200,7 +249,7 @@ namespace MeshFit.SolidWorks
             return n;
         }
 
-        protected static PropertyManagerPageListbox List(PropertyManagerPageGroup g, int id, string tip, short height)
+        protected PropertyManagerPageListbox List(PropertyManagerPageGroup g, int id, string tip, short height)
         {
             var l = Add<PropertyManagerPageListbox>(g, id, swPropertyManagerPageControlType_e.swControlType_Listbox, "", tip);
             try { if (l != null) l.Height = height; } catch { /* cosmetic */ }
@@ -235,6 +284,20 @@ namespace MeshFit.SolidWorks
             return true;
         }
 
+        // Controls by id, so a change notification can record what the control now shows.
+        private readonly System.Collections.Generic.Dictionary<int, object> _controls =
+            new System.Collections.Generic.Dictionary<int, object>();
+
+        /// <summary>
+        /// The user edited control <paramref name="id"/>: remember what it shows now. The next refresh writes it only
+        /// if the session ended up with a different value and leaves every other control alone. (Rewriting the whole
+        /// page after every edit multiplied the SOLIDWORKS calls, and SOLIDWORKS 2026 faulted in those writes.)
+        /// </summary>
+        private void Remember(int id, object shown)
+        {
+            if (_controls.TryGetValue(id, out var c)) _written[c] = shown;
+        }
+
         /// <summary>A control the user edited directly: its last written value no longer matches what it shows.</summary>
         protected void Forget(object control) { if (control != null) _written.Remove(control); }
 
@@ -264,10 +327,19 @@ namespace MeshFit.SolidWorks
 
         // ------------------------------------------------------------------ IPropertyManagerPage2Handler9
 
-        public void AfterActivation() { }
+        // SOLIDWORKS calls AfterActivation once the page is really on screen.
+        private bool _activated;
+        public void AfterActivation() { _activated = true; }
+
+        /// <summary>Breadcrumb for each setting the user changes (the log then shows whether SOLIDWORKS delivered it).</summary>
+        private void Log(int id, object value) =>
+            Guarded.Write($"{_title}: control {id} = " +
+                          (value is double d ? d.ToString("0.########", System.Globalization.CultureInfo.InvariantCulture) : Convert.ToString(value)));
+
         public void OnClose(int reason)
         {
             _closeReason = reason;
+            if (_codeClose) return;   // closed by MeshFit: nothing to create
             if (reason != (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay &&
                 reason != (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Apply) return;
             bool pinned = false;
@@ -291,8 +363,10 @@ namespace MeshFit.SolidWorks
             Guarded.Step($"{_title}: closed (reason {_closeReason})");
             _open = false;
             Page = null;
-            bool ok = _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay ||
-                      _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Apply;
+            _activated = false;
+            if (Reopening) return;    // rebuilt in a moment: the mode goes on
+            bool ok = !_codeClose && (_closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay ||
+                                      _closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Apply);
             Run("close", () => Closed(ok));
         }
 
@@ -306,14 +380,14 @@ namespace MeshFit.SolidWorks
         public bool OnTabClicked(int id) => true;
         public void OnGroupExpand(int id, bool expanded) { }
         public void OnGroupCheck(int id, bool check) { }
-        public void OnCheckboxCheck(int id, bool check) { if (!Quiet) { _written.Clear(); Run("checkbox", () => CheckChanged(id, check)); } }
-        public void OnOptionCheck(int id) { if (!Quiet) { _written.Clear(); Run("option", () => OptionChecked(id)); } }
-        public void OnButtonPress(int id) { if (!Building) Run("button", () => ButtonPressed(id)); }
-        public void OnTextboxChanged(int id, string text) { if (!Quiet) { _written.Clear(); Run("text", () => TextChanged(id, text)); } }
-        public void OnNumberboxChanged(int id, double value) { if (!Quiet) { _written.Clear(); Run("number", () => NumberChanged(id, value)); } }
+        public void OnCheckboxCheck(int id, bool check) { if (!Quiet) { Remember(id, check); Log(id, check); Run("checkbox", () => CheckChanged(id, check)); } }
+        public void OnOptionCheck(int id) { if (!Quiet) { Remember(id, true); Log(id, "on"); Run("option", () => OptionChecked(id)); } }
+        public void OnButtonPress(int id) { if (!Building) { Log(id, "pressed"); Run("button", () => ButtonPressed(id)); } }
+        public void OnTextboxChanged(int id, string text) { if (!Quiet) { Remember(id, text ?? ""); Run("text", () => TextChanged(id, text)); } }
+        public void OnNumberboxChanged(int id, double value) { if (!Quiet) { Remember(id, Math.Round(value, 12)); Log(id, value); Run("number", () => NumberChanged(id, value)); } }
         public void OnComboboxEditChanged(int id, string text) { }
-        public void OnComboboxSelectionChanged(int id, int item) { if (!Quiet) { _written.Clear(); Run("combo", () => ComboChanged(id, item)); } }
-        public void OnListboxSelectionChanged(int id, int item) { if (!Quiet) { _written.Clear(); Run("list", () => ListChanged(id, item)); } }
+        public void OnComboboxSelectionChanged(int id, int item) { if (!Quiet) Run("combo", () => ComboChanged(id, item)); }
+        public void OnListboxSelectionChanged(int id, int item) { if (!Quiet) { Remember(id, (short)item); Run("list", () => ListChanged(id, item)); } }
         public void OnSelectionboxFocusChanged(int id) { }
         public void OnSelectionboxListChanged(int id, int count) { if (!Building) Run("selection", () => SelectionChanged(id, count)); }
         public void OnSelectionboxCalloutCreated(int id) { }

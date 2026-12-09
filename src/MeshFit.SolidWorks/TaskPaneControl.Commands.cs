@@ -43,8 +43,10 @@ namespace MeshFit.SolidWorks
                     case Cmd.NewRegion:
                         if (!NeedMesh()) return;
                         var r = S.NewRegion();
-                        if (S.Tool == PaintTool.None || S.Tool == PaintTool.PickRegion) SetTool(PaintTool.SmartFill);
-                        SetStatus($"Painting '{r.Name}'.");
+                        // A page's Selection Mode options cannot be re-ticked from code (SOLIDWORKS 2026): while one is
+                        // open, Pick Region stays the tool, so the option shown stays the tool in use.
+                        if (S.Tool == PaintTool.None || (S.Tool == PaintTool.PickRegion && !_addin.SelectionModePageOpen)) SetTool(PaintTool.SmartFill);
+                        SetStatus(S.Tool == PaintTool.PickRegion ? $"'{r.Name}' added: choose a selection mode to paint it." : $"Painting '{r.Name}'.");
                         break;
                     case Cmd.FillIslands:
                         if (!NeedRegion()) return;

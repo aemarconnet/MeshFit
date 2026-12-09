@@ -28,6 +28,9 @@ namespace MeshFit.SolidWorks
 
         internal bool SelectionPanelOpen => _pages.TryGetValue("selection", out var p) && p.IsOpen;
 
+        /// <summary>True while a page with Selection Mode options (Region Groups, Selection Tools) is open.</summary>
+        internal bool SelectionModePageOpen => SelectionPanelOpen || (_pages.TryGetValue("regions", out var p) && p.IsOpen);
+
         /// <summary>Opens the Selection Tools panel for a selection tool started outside the other MeshFit pages.</summary>
         internal void ShowSelectionPanel()
         {

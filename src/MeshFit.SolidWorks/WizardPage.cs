@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using MeshFit.Core.Analysis;
@@ -60,13 +61,14 @@ namespace MeshFit.SolidWorks
         private bool IsPrimitives => _kind == WizardKind.Primitives || _kind == WizardKind.Reference;
         private const string StartText = "Tick 'Live preview' to see the fit; it updates when you change regions or options.";
         private string _resultText = StartText;
-        private PropertyManagerPageLabel _planeInfo;
         private PropertyManagerPageCheckbox _planeAuto, _liveBox;
         private SwAddin.SketchPlaneChoice _sketchOn, _selectedPlane;
 
         // Live preview: checkboxes render in the SOLIDWORKS 2026 PropertyManager where buttons often don't.
         // Changes mark the preview stale; a timer on the UI thread re-fits once SOLIDWORKS and MeshFit are idle.
-        private bool _live, _stale;
+        // _once: one preview although Live preview is off (a direction was chosen). The Live preview box itself is
+        // only ever changed by the user: the page cannot re-tick it once it is up.
+        private bool _live, _stale, _once;
         private System.Windows.Forms.Timer _timer;
 
         internal WizardPage(SwAddin addin, WizardKind kind) : base(addin, TitleOf(kind))
@@ -127,8 +129,8 @@ namespace MeshFit.SolidWorks
                 // No selection box: in SOLIDWORKS 2026 (WPF PropertyManager) a selection box on this page left its
                 // buttons undrawn, and every crash so far came from a SOLIDWORKS selection while a wizard page was
                 // open. The plane is taken from the selection made before the wizard opens instead.
+                // The message at the top of the page names the sketch plane in use (a label here could not be updated).
                 var gp = Group((int)Id.GPlane, "Sketch Plane");
-                _planeInfo = Label(gp, (int)Id.PlaneInfo, "", "Where the profile sketch goes");
                 _planeAuto = Check(gp, (int)Id.PlaneAutoCheck, "Automatic plane", "Ignore the plane selected before opening and let MeshFit place the sketch plane");
 
                 // Buttons, not option buttons: the page cannot re-tick options once it is up (SOLIDWORKS 2026), and
@@ -140,10 +142,14 @@ namespace MeshFit.SolidWorks
                 Button(gd, (int)Id.DirY, "Along Y", "Extrude exactly along the model Y axis");
                 Button(gd, (int)Id.DirZ, "Along Z", "Extrude exactly along the model Z axis");
                 Button(gd, (int)Id.DirPlane, "Normal to the selected plane", "Extrude square to the plane or planar face selected before the wizard opened");
-                Number(gd, (int)Id.DirXLbl, (int)Id.DirXv, "Custom direction X", "X component of your own direction (any length)", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
-                Number(gd, (int)Id.DirYLbl, (int)Id.DirYv, "Custom direction Y", "Y component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
-                var dz = Number(gd, (int)Id.DirZLbl, (int)Id.DirZv, "Custom direction Z", "Z component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
-                SetValue(dz, _cz);   // still building: the one write allowed
+                _dirX = Number(gd, (int)Id.DirXLbl, (int)Id.DirXv, "Custom direction X", "X component of your own direction (any length)", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                _dirY = Number(gd, (int)Id.DirYLbl, (int)Id.DirYv, "Custom direction Y", "Y component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                _dirZ = Number(gd, (int)Id.DirZLbl, (int)Id.DirZv, "Custom direction Z", "Z component of your own direction", swNumberboxUnitType_e.swNumberBox_UnitlessDouble, -1000, 1000, 0.1);
+                // Still building, the one time writes are allowed: the page object is reused, so the boxes must show
+                // the X, Y, Z remembered from last time, which is what "Use custom direction" takes.
+                SetValue(_dirX, _cx);
+                SetValue(_dirY, _cy);
+                SetValue(_dirZ, _cz);
                 Button(gd, (int)Id.DirCustom, "Use custom direction", "Extrude along the X, Y, Z entered above");
             }
 
@@ -164,6 +170,7 @@ namespace MeshFit.SolidWorks
             bool sketched = _kind == WizardKind.Extrusion || _kind == WizardKind.Revolution;
             _resultText = sketched ? "Click the regions of the feature: the profile sketch appears on the scan." : StartText;
             _live = _stale = sketched;
+            _once = false;
             StartTimer();
             Addin.SetToolFromPage(PaintTool.PickRegion);
             S.RaiseChanged();
@@ -182,7 +189,7 @@ namespace MeshFit.SolidWorks
         private void Stale()
         {
             _stale = true;
-            if (_live) _resultText = "Updating…";
+            if (_live || _once) _resultText = "Updating…";
         }
 
         private void StartTimer()
@@ -202,8 +209,8 @@ namespace MeshFit.SolidWorks
 
         private void Tick()
         {
-            if (!_live || !_stale || S.Busy || S.IsStroking || !S.WizardActive) return;
-            _stale = false;
+            if (!(_live || _once) || !_stale || S.Busy || S.IsStroking || !S.WizardActive) return;
+            _stale = _once = false;
             RunPreview();
         }
 
@@ -226,7 +233,7 @@ namespace MeshFit.SolidWorks
             _directionText = text;
             Guarded.Write($"{Title}: direction {text}");
             S.Say("Extrusion direction: " + text + ". The preview updates.");
-            _live = true;   // a direction change is only useful when you see its result
+            _once = true;   // a direction change is only useful when you see its result, also with Live preview off
             Stale();
             S.RaiseChanged();
         }
@@ -237,20 +244,25 @@ namespace MeshFit.SolidWorks
             var regions = Selected();
             if (regions.Count == 0 || S.Mesh == null) { S.Say("Click the regions of the feature first."); return; }
             var tris = regions.SelectMany(r => S.Regions.TriangleListOf(r.Id)).ToList();
-            string key = tris.Count + ":" + string.Join(",", regions.Select(r => r.Id).OrderBy(i => i));
+            // The candidates depend on the regions and on the snap angle (they are snapped like the automatic direction).
+            double snap = Addin.Control?.SnapDegrees ?? 1;
+            string key = tris.Count + ":" + snap.ToString("R", CultureInfo.InvariantCulture) + ":" + string.Join(",", regions.Select(r => r.Id).OrderBy(i => i));
             if (_candidates == null || _candidatesFor != key)
             {
-                _candidates = SketchProfiles.ExtrusionDirections(S.Mesh, tris, Addin.Control?.SnapDegrees ?? 1);
+                Guarded.Step($"{Title}: finding extrusion directions for {regions.Count} region(s), {tris.Count:N0} triangles");
+                _candidates = SketchProfiles.ExtrusionDirections(S.Mesh, tris, snap);
+                Guarded.Step($"{Title}: {_candidates.Count} candidate direction(s)");
                 _candidatesFor = key;
                 _candidate = -1;
             }
-            // The direction now in use: the chosen one, or the one the last preview found.
-            Vec3? current = _direction ?? Addin.Control?.LastExtrusionDirection;
+            // The direction now in use: the chosen one, or the automatic choice for these regions, which is the best
+            // candidate (not the last preview: that may be of other regions, or not there yet).
+            Vec3 current = _direction ?? _candidates[0].Direction;
             for (int k = 1; k <= _candidates.Count; k++)
             {
                 int i = (_candidate + k + _candidates.Count) % _candidates.Count;
                 var (d, res) = _candidates[i];
-                if (current.HasValue && Math.Abs(current.Value.Normalized().Dot(d)) > Math.Cos(2 * Math.PI / 180)) continue;
+                if (Math.Abs(current.Normalized().Dot(d)) > Math.Cos(2 * Math.PI / 180)) continue;
                 _candidate = i;
                 SetDirection(d, $"guess {i + 1} of {_candidates.Count} {TaskPaneControl.DirText(d)}, normals off by {Math.Asin(Math.Min(1, res)) * 180 / Math.PI:0.#}°");
                 return;
@@ -261,7 +273,7 @@ namespace MeshFit.SolidWorks
         protected override void Closed(bool ok)
         {
             StopTimer();
-            _live = _stale = false;
+            _live = _stale = _once = false;
             S.WizardActive = false;
             S.PickHandler = null;
             S.WizardRegions.Clear();
@@ -280,7 +292,9 @@ namespace MeshFit.SolidWorks
             // Controls are not rewritten once the page is up (PageBase): the selection and the result show here.
             Message(Guide + "\n\n" + (sel.Count == 0 ? "No region selected." : $"{sel.Count} region(s), {sel.Sum(r => r.TriangleCount):N0} triangles") +
                     (_kind == WizardKind.Extrusion ? "\nDirection: " + _directionText +
-                        (_sketchOn != null ? $"\nSketch on '{_sketchOn.Name}'." : "") : "") +
+                        (_sketchOn != null ? $"\nSketch plane: '{_sketchOn.Name}' (selected before opening)." :
+                         _selectedPlane != null ? $"\nSketch plane: automatic. Untick 'Automatic plane' to sketch on '{_selectedPlane.Name}'." :
+                         "\nSketch plane: automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again.") : "") +
                     (string.IsNullOrEmpty(_resultText) ? "" : "\n" + _resultText));
             double tol = S.FitOptions.Tolerance;
             SetValue(_tol, tol);
@@ -296,9 +310,6 @@ namespace MeshFit.SolidWorks
             }
             foreach (var (id, req, _) in Shapes) if (_shapes.TryGetValue(id, out var o)) SetChecked(o, _shape == req);
             foreach (var kv in _outputs) SetChecked(kv.Value, OutputOf(kv.Key) == _output);
-            SetCaption(_planeInfo, _sketchOn != null ? $"Sketch on '{_sketchOn.Name}' (selected before opening)." :
-                _selectedPlane != null ? $"Automatic. Untick to sketch on '{_selectedPlane.Name}'." :
-                "Automatic. To sketch on your own plane, close the wizard, select a plane or planar face, and open it again.");
             SetChecked(_planeAuto, _sketchOn == null);
             SetChecked(_liveBox, _live);
         }
@@ -329,7 +340,7 @@ namespace MeshFit.SolidWorks
                 case Id.PlaneAuto: _sketchOn = null; Stale(); Refresh(); break;
                 case Id.Preview:
                     if (Selected().Count == 0) { S.Say("Click one or more regions on the scan first."); return; }
-                    _stale = false;
+                    _stale = _once = false;
                     RunPreview();
                     break;
             }

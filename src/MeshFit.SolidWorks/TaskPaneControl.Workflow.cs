@@ -100,13 +100,18 @@ namespace MeshFit.SolidWorks
             });
         }
 
-        /// <summary>Moves every triangle of <paramref name="others"/> into <paramref name="target"/> (one undo step).</summary>
-        internal void MergeRegions(Region target, List<Region> others)
+        /// <summary>
+        /// Moves every triangle of <paramref name="others"/> into <paramref name="target"/> (one undo step). False when
+        /// nothing was merged (busy, nothing to merge, or an error: the status says which).
+        /// </summary>
+        internal bool MergeRegions(Region target, List<Region> others)
         {
+            bool merged = false;
             Guard(() =>
             {
                 others = others?.Where(o => o != null && o != target).ToList();
                 if (target == null || others == null || others.Count == 0) return;
+                Guarded.Step($"Merge start: {others.Count + 1} regions into '{target.Name}', scan of {S.Mesh?.TriangleCount ?? 0:N0} triangles");
                 S.Regions.BeginStroke($"Merge {others.Count + 1} regions into {target.Name}");
                 foreach (var other in others)
                 {
@@ -114,11 +119,14 @@ namespace MeshFit.SolidWorks
                     S.Regions.RemoveRegion(other);
                 }
                 S.Regions.EndStroke();
+                Guarded.Step($"Merge done: '{target.Name}' now has {target.TriangleCount:N0} triangles");
                 target.Fit = null;
                 S.ActiveRegion = target;
                 S.RaiseChanged();
                 SetStatus($"Merged {others.Count + 1} regions into '{target.Name}'. Undo splits them again.");
+                merged = true;
             });
+            return merged;
         }
 
         internal void MergeInto(Region target, Region other)
@@ -208,9 +216,6 @@ namespace MeshFit.SolidWorks
         private SketchProfile _previewProfile;
         private string _previewKey;
 
-        /// <summary>The direction of the last extrusion preview (what "Try another direction" moves away from).</summary>
-        internal Vec3? LastExtrusionDirection => (_previewProfile as ExtrusionProfile)?.Direction;
-
         /// <summary>Everything the profile depends on: kind, regions' triangles, tolerance, snap angle and margin.</summary>
         private string ProfileKey(bool revolve, List<int> tris, Vec3? direction = null) =>
             ProfilePreview.Key(revolve, tris, S.FitOptions.Tolerance, (double)_snapDeg.Value, S.ExtentMargin, S.Mesh?.TriangleCount ?? 0) +
@@ -221,7 +226,9 @@ namespace MeshFit.SolidWorks
 
         private void PreviewProfile(bool revolve, List<Region> regions, Action<string> done, SwAddin.SketchPlaneChoice sketchOn, Vec3? direction = null)
         {
-            if (!NeedMesh() || regions.Count == 0) return;
+            // The wizard shows "Fitting…" until `done` is called: every way out reports.
+            if (!NeedMesh()) { done?.Invoke(_status.Text); return; }
+            if (regions.Count == 0) { done?.Invoke("Click one or more regions on the scan."); return; }
             ApplyFitSettings();
             var tris = regions.SelectMany(x => S.Regions.TriangleListOf(x.Id)).ToList();
             double tol = S.FitOptions.Tolerance, snap = (double)_snapDeg.Value, margin = S.ExtentMargin;
@@ -238,12 +245,19 @@ namespace MeshFit.SolidWorks
                     : SketchProfiles.Extrusion(mesh, tris, tol, margin, snap, direction);
                 Guarded.Step("Profile preview: " + prof.Describe(1000, "mm") + (prof.FallbackReason == null ? "" : " — FALLBACK fitter: " + prof.FallbackReason));
                 return "Profile: " + prof.Describe(1000, "mm");
-            }, background: true, title: revolve ? "Revolution Wizard preview" : "Extrusion Wizard preview", then: () =>
+            }, background: true, title: revolve ? "Revolution Wizard preview" : "Extrusion Wizard preview", failed: () =>
+            {
+                // No profile for this input (e.g. a direction the region is not extruded along): the one still drawn
+                // on the scan belongs to an earlier direction or selection, so it goes, and the wizard says why.
+                S.ClearSketchPreview();
+                S.RaiseChanged();
+                done?.Invoke("No profile: " + _status.Text);
+            }, then: () =>
             {
                 _previewProfile = prof;
                 _previewKey = key;
                 ShowProfilePreview(prof, sketchOn);
-                done?.Invoke((prof is ExtrusionProfile ep ? $"Direction {DirText(ep.Direction)}{(direction.HasValue ? " (yours)" : " (found)")}, normals off by {Math.Asin(Math.Min(1, ep.DirectionResidual)) * 180 / Math.PI:0.#}°\n" : "") +
+                done?.Invoke((prof is ExtrusionProfile ep ? $"Direction {DirText(ep.Direction)}{(direction.HasValue ? " (set)" : " (found)")}, normals off by {Math.Asin(Math.Min(1, ep.DirectionResidual)) * 180 / Math.PI:0.#}°\n" : "") +
                              ProfileReport(prof, tol));
             });
         }

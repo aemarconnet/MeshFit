@@ -30,7 +30,6 @@ namespace MeshFit.SolidWorks
 
         private const int SelectionMark = 1;
         private PropertyManagerPageSelectionbox _base;
-        private PropertyManagerPageLabel _planeInfo, _result;
         private PropertyManagerPageNumberbox _offset, _tol, _minLen, _hv;
         private PropertyManagerPageCheckbox _relations;
 
@@ -64,7 +63,8 @@ namespace MeshFit.SolidWorks
                 catch { /* cosmetic */ }
             }
             Button(gp, (int)Id.UseRegion, "Use the active region's plane", "Base the sketch on the plane fitted to the active region (fit it as a Plane first)");
-            _planeInfo = Label(gp, (int)Id.PlaneInfo, "Base: none");
+            // No "Base: …" or result labels: the page cannot update them once it is up (PageBase). The message at the
+            // top of the page names the base plane and gives the result.
             _offset = Number(gp, (int)Id.OffLbl, (int)Id.Offset, "Offset distance", "Section this far from the base plane (negative = other side)",
                 swNumberboxUnitType_e.swNumberBox_Length, -10, 10, 0.001);
 
@@ -76,10 +76,6 @@ namespace MeshFit.SolidWorks
             _relations = Check(ga, (int)Id.Relations, "Add relations", "Merge end points; tangent arcs; horizontal / vertical lines");
             _hv = Number(ga, (int)Id.HvLbl, (int)Id.Hv, "Horizontal / vertical within", "Lines this close to the sketch axes get a horizontal or vertical relation",
                 swNumberboxUnitType_e.swNumberBox_Angle, 0, 10 * Math.PI / 180, 0.5 * Math.PI / 180);
-
-            var gr = Group((int)Id.GRes, "Result");
-            _result = Label(gr, (int)Id.Result, _resultText);
-            try { if (_result != null) _result.Height = 50; } catch { /* cosmetic */ }
         }
 
         protected override void Opened()
@@ -104,13 +100,11 @@ namespace MeshFit.SolidWorks
         {
             Message("Select a base plane, set the offset, check the yellow lines and arcs on the scan, then ✔ to create the sketch." +
                     "\n\nBase: " + _planeName + (string.IsNullOrEmpty(_resultText) ? "" : "\n" + _resultText));
-            SetCaption(_planeInfo, "Base: " + _planeName);
             SetValue(_offset, _offsetValue);
             SetValue(_tol, _tolValue);
             SetValue(_minLen, _minLength);
             SetChecked(_relations, _relationsOn);
             SetValue(_hv, _hvRad);
-            SetCaption(_result, _resultText);
         }
 
         protected override bool AcceptSelection(int id, object selection, int selType)

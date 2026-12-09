@@ -70,7 +70,7 @@ namespace MeshFit.SolidWorks
             var gm = Group((int)Id.GMerge, "Merge Regions");
             Button(gm, (int)Id.MergePick, "Pick regions to merge", "Then click regions in the view: each click adds or removes one (cyan). The active region is picked first");
             Button(gm, (int)Id.MergeDo, "Merge picked regions", "Join every picked region into one (the biggest keeps its name). Undo splits them again");
-            Button(gm, (int)Id.MergeClear, "Clear picked regions", "Unpick every region; nothing is deleted or changed");
+            Button(gm, (int)Id.MergeClear, "Clear picked regions", "Unpick every region and stop picking; nothing is deleted or changed");
 
             var gr = Group((int)Id.GRegions, "Regions");
             Button(gr, (int)Id.New, "Insert region", "Start a new empty region; paint it with a selection mode");
@@ -123,8 +123,13 @@ namespace MeshFit.SolidWorks
 
         // ------------------------------------------------------------------ merge regions
 
+        // The tool in use before merge picking switched to Pick Region. It comes back when picking ends, because the
+        // Selection Mode options cannot be re-ticked from code and would otherwise show a tool that is not the one in use.
+        private PaintTool? _toolBeforeMerge;
+
         private void StartMergePick()
         {
+            if (!S.MergePicking) _toolBeforeMerge = S.Tool;
             S.MergeRegions.Clear();
             if (S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0) S.MergeRegions.Add(S.ActiveRegion.Id);
             S.MergePicking = true;
@@ -138,33 +143,51 @@ namespace MeshFit.SolidWorks
         {
             if (!S.MergeRegions.Remove(r.Id)) S.MergeRegions.Add(r.Id);
             S.RaiseChanged();
-            S.Say($"{S.MergeRegions.Count} region(s) picked to merge.");
+            S.Say($"{MergePicks().Count} region(s) picked to merge.");
             return true;
         }
 
-        private void EndMergePick()
+        /// <summary>The picked regions that still exist and have triangles; picks of regions that are gone are dropped.</summary>
+        private List<Region> MergePicks()
+        {
+            if (S.Regions == null) { S.MergeRegions.Clear(); return new List<Region>(); }
+            S.MergeRegions.RemoveWhere(id => { var r = S.Regions.Find(id); return r == null || r.TriangleCount == 0; });
+            return S.MergeRegions.Select(id => S.Regions.Find(id)).ToList();
+        }
+
+        /// <summary>
+        /// Ends merge picking; true when it was on. <paramref name="restoreTool"/> brings back the tool that was in use
+        /// before picking started (not when the user has just chosen another one, or the page is closing).
+        /// </summary>
+        private bool EndMergePick(bool restoreTool)
         {
             bool was = S.MergePicking;
             S.MergePicking = false;
             S.MergeRegions.Clear();
             if (S.PickHandler == ToggleMerge) S.PickHandler = null;
+            var tool = _toolBeforeMerge;
+            _toolBeforeMerge = null;
+            if (was && restoreTool && tool.HasValue && S.Tool == PaintTool.PickRegion && tool.Value != PaintTool.PickRegion)
+                Addin.SetToolFromPage(tool.Value);
             if (was) S.RaiseChanged();
+            return was;
         }
 
         private void MergePicked()
         {
-            var picked = S.Regions == null ? new List<Region>() :
-                S.MergeRegions.Select(id => S.Regions.Find(id)).Where(r => r != null && r.TriangleCount > 0).ToList();
+            if (S.Busy) { S.Say("MeshFit is still busy: press 'Merge picked regions' again when the running job has ended."); return; }
+            var picked = MergePicks();
             if (picked.Count < 2) { S.Say("Pick at least two regions first ('Pick regions to merge', then click them in the view)."); return; }
             var target = picked.OrderByDescending(r => r.TriangleCount).First();
-            Addin.Control?.MergeRegions(target, picked.Where(r => r != target).ToList());
-            EndMergePick();
+            // Not merged (busy, or an error shown in the task pane status): keep the picks and say nothing over it.
+            if (Addin.Control?.MergeRegions(target, picked.Where(r => r != target).ToList()) != true) return;
+            EndMergePick(restoreTool: true);
             S.Say($"Merged {picked.Count} regions into '{target.Name}'. Undo splits them again.");
         }
 
         protected override void Closed(bool ok)
         {
-            EndMergePick();
+            EndMergePick(restoreTool: false);
             // Only an explicit ✖ rolls back (Design X's Cancel); Esc or opening another page keeps the regions.
             if (CancelledByUser && S.Regions != null && S.Regions.UndoCount > _startUndo)
             {
@@ -183,7 +206,7 @@ namespace MeshFit.SolidWorks
             int bad = regions.Count(r => r.Fit?.Surface != null && r.Fit.Stats.P95 > tol);
             string totals = $"{painted} regions · {fitted} classified · {regions.Count(r => r.FeatureName != null)} built" + (bad > 0 ? $" · {bad} ⚠" : "");
             string active = S.ActiveRegion != null && S.ActiveRegion.TriangleCount > 0 ? "\nActive: " + RegionLine(S.ActiveRegion, tol) : "";
-            string merge = S.MergePicking ? $"\nMerge: {S.MergeRegions.Count} region(s) picked (cyan). Click regions to add or remove them." : "";
+            string merge = S.MergePicking ? $"\nMerge: {MergePicks().Count} region(s) picked (cyan). Click regions to add or remove them." : "";
             Message(painted == 0
                 ? (S.Curvature == null
                     ? "The curvature analysis is still running. Click 'Recalculate with these settings' now to split at creases only, or wait to split at fillets too."
@@ -214,7 +237,7 @@ namespace MeshFit.SolidWorks
                 case Id.Resegment: Recalculate(); break;
                 case Id.MergePick: StartMergePick(); break;
                 case Id.MergeDo: MergePicked(); break;
-                case Id.MergeClear: S.MergeRegions.Clear(); S.RaiseChanged(); S.Say("No region picked to merge. Nothing was changed."); break;
+                case Id.MergeClear: EndMergePick(restoreTool: true); S.Say("No region picked to merge; picking has ended. Nothing was changed."); break;
                 case Id.New: Addin.Do(Cmd.NewRegion); break;
                 case Id.Delete: Addin.DeleteActiveRegion(); break;
                 case Id.Extend: Addin.Do(Cmd.FitAndGrow); break;
@@ -227,7 +250,14 @@ namespace MeshFit.SolidWorks
 
         protected override void OptionChecked(int id)
         {
-            foreach (var (tid, tool, _, _) in Tools) if ((int)tid == id) Addin.SetToolFromPage(tool);
+            foreach (var (tid, tool, _, _) in Tools)
+            {
+                if ((int)tid != id) continue;
+                // Choosing a selection mode ends merge picking: Pick Region then makes a region active again.
+                bool wasPicking = EndMergePick(restoreTool: false);
+                Addin.SetToolFromPage(tool);
+                if (wasPicking) S.Say("Merge picking ended; nothing was merged.");
+            }
         }
 
         protected override void CheckChanged(int id, bool check)

@@ -199,6 +199,8 @@ namespace MeshFit.SolidWorks
             MeshTransform = RigidTransform.Identity;
             _placementHistory.Clear();
             Regions = regions ?? new RegionSet(mesh);
+            // Region ids start again in the new set: picks made for merging would point at other regions.
+            MergeRegions.Clear();
             Regions.Changed += (s, e) => RaiseChanged();
             ActiveRegion = Regions.Regions.FirstOrDefault() ?? Regions.AddRegion();
             MeshDescription = description;
